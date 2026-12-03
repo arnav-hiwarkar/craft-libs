@@ -2,14 +2,13 @@
 
 use craft_behavior::{Metrics, MotionMode, PartKey, Sense};
 use craft_host::target::{Os, WindowChrome};
-use craft_quit::{CloseAnswer, CloseScope};
 use craft_ui::contract::overlay::{Dismiss, OpenFilter, Outside, any_open};
 use craft_ui::contract::{Bind, Common, Component, Cx, MeasureCx, PartsCx, Props as _, Role, Show as _, ShowContainer as _};
 use craft_ui::dialog::stories::hosted;
 use craft_ui::dialog::{
-    Alert, ChildDialog, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, HostedUnsavedChangesDialog, JobAnswer, JobProgress,
-    Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog, StandardPrompt, StartupStage,
-    UnsavedChangesDialog, dialog_id,
+    Alert, ChildDialog, CloseAnswer, CloseScope, Dialog, DialogHost, DialogId, DialogResult, DialogStack, HostedAlert, HostedUnsavedChangesDialog,
+    JobAnswer, JobProgress, Prompt, PromptChoice, PromptKind, RecoveredDocument, RecoveryAnswer, RecoveryChoice, RecoveryDialog, StackDialog,
+    StandardPrompt, StartupStage, UnsavedChangesDialog, dialog_id,
 };
 use craft_ui::display::Text;
 use craft_ui::popover::Popover;
@@ -537,13 +536,14 @@ fn a_startup_modal_waits_for_the_open_dialogs_and_opens_in_stage_order() {
 }
 
 /// The platform's chords answer Don't Save on the unsaved-changes question and the app sees no press: Cmd+D on
-/// macOS, Ctrl+D or Alt with the button's letter ("No") on Linux. macOS has no Alt chord.
+/// macOS, Ctrl+D or Alt with the button's letter ("Don't Save" takes D) on Windows and Linux. macOS has no Alt chord.
 #[trial]
 fn the_platform_chords_answer_dont_save() {
     let cases = [
         (Os::Mac, egui::Key::D, Modifiers::COMMAND, true),
         (Os::Linux, egui::Key::D, Modifiers::COMMAND, true),
-        (Os::Linux, egui::Key::N, Modifiers::ALT, true),
+        (Os::Windows, egui::Key::D, Modifiers::COMMAND, true),
+        (Os::Linux, egui::Key::D, Modifiers::ALT, true),
         (Os::Mac, egui::Key::D, Modifiers::ALT, false),
     ];
     for (os, key, mods, answers) in cases {
@@ -593,33 +593,52 @@ fn unsaved_question_keeps_long_text_inside_its_dialog() {
     assert!(message.rect.left() >= dialog.left() && message.rect.right() <= dialog.right(), "message {:?} exceeds dialog {dialog:?}", message.rect);
 }
 
-/// The unsaved-changes buttons run Yes, No, Cancel on Windows and Don't Save, Cancel, Save on macOS; on every OS Escape
-/// answers Cancel, and the Yes and No letters answer Save and Don't Save.
+/// The unsaved-changes question asks in the same words on every platform: under the "Unsaved changes" title, exactly
+/// Save, Don't Save and Cancel (never Yes or No), for closing and for quitting, standing in the platform's dialog
+/// order that every Craft dialog shares. Escape answers Cancel and Enter answers Save on every platform.
 #[trial]
-fn the_unsaved_question_orders_its_buttons_by_platform_and_answers_by_role() {
-    let order = |os: Os, names: [&str; 3]| {
+fn the_unsaved_question_asks_the_same_words_in_the_platform_order() {
+    let words = |os: Os, scope: CloseScope| {
         let host = Rc::new(RefCell::new(DialogHost::new()));
         let shown = Rc::clone(&host);
         let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
         fixture.os(os);
-        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
+        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(scope, "poster.psd")));
         fixture.idle(6);
-        let lefts = names.map(|name| fixture.by_label(name).unwrap_or_else(|| panic!("{os:?}: {name} shows")).rect.left());
-        assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{os:?}: {names:?} run left to right, at {lefts:?}");
+        let dialog = *fixture.by_role(Role::ALERT_DIALOG).first().unwrap_or_else(|| panic!("{os:?} {scope:?}: the question shows"));
+        assert_eq!(fixture.tree().name_of(dialog.node), Some("Unsaved changes"), "{os:?} {scope:?}: one title");
+        for word in ["Yes", "No"] {
+            assert!(fixture.by_label(word).is_none(), "{os:?} {scope:?}: no {word} button");
+        }
+        let mut buttons: Vec<(f32, &str)> = ["Save", "Don't Save", "Cancel"]
+            .into_iter()
+            .map(|name| (fixture.by_label(name).unwrap_or_else(|| panic!("{os:?} {scope:?}: {name} shows")).rect.left(), name))
+            .collect();
+        buttons.sort_by(|a, b| a.0.total_cmp(&b.0));
+        buttons.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
     };
-    order(Os::Windows, ["Yes", "No", "Cancel"]);
-    order(Os::Mac, ["Don't Save", "Cancel", "Save"]);
+    for scope in [CloseScope::Close, CloseScope::Quit] {
+        for (os, order) in [
+            (Os::Mac, ["Don't Save", "Cancel", "Save"]),
+            (Os::Linux, ["Don't Save", "Cancel", "Save"]),
+            (Os::Windows, ["Save", "Don't Save", "Cancel"]),
+        ] {
+            assert_eq!(words(os, scope), order, "{os:?} {scope:?}: Save, Don't Save and Cancel in the platform's dialog order");
+        }
+    }
 
-    for (key, expected) in [(egui::Key::Escape, CloseAnswer::Cancel), (egui::Key::Y, CloseAnswer::Save), (egui::Key::N, CloseAnswer::DontSave)] {
-        let host = Rc::new(RefCell::new(DialogHost::new()));
-        let shown = Rc::clone(&host);
-        let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
-        fixture.os(Os::Windows);
-        host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
-        fixture.idle(6);
-        fixture.key(key, Modifiers::NONE).idle(4);
-        let answered = host.borrow_mut().take::<HostedUnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
-        assert_eq!(answered, Some(expected), "{key:?} answers {expected:?}");
+    for os in [Os::Windows, Os::Linux, Os::Mac] {
+        for (key, expected) in [(egui::Key::Escape, CloseAnswer::Cancel), (egui::Key::Enter, CloseAnswer::Save)] {
+            let host = Rc::new(RefCell::new(DialogHost::new()));
+            let shown = Rc::clone(&host);
+            let mut fixture = Fixture::new(move |ui| shown.borrow_mut().run(ui));
+            fixture.os(os);
+            host.borrow_mut().open(HostedUnsavedChangesDialog::new(UnsavedChangesDialog::new(CloseScope::Close, "poster.psd")));
+            fixture.idle(6);
+            fixture.key(key, Modifiers::NONE).idle(4);
+            let answered = host.borrow_mut().take::<HostedUnsavedChangesDialog>().and_then(DialogResult::ok).map(|answer| answer.answer);
+            assert_eq!(answered, Some(expected), "{os:?}: {key:?} answers {expected:?}");
+        }
     }
 }
 
@@ -853,25 +872,6 @@ fn a_prompt_shows_an_icon_beside_its_message_and_a_note_under_it() {
     assert!(message.is_positive() && note.is_positive(), "both texts are painted: {message:?} {note:?}");
     assert!(message.left() > note.left() + 8.0, "the message starts after the icon: {message:?} vs {note:?}");
     assert!(note.top() > message.bottom() - 1.0, "the note is under the message");
-}
-
-/// A document app's save question words and orders its buttons the same on every platform: Don't Save, Cancel and
-/// Save last, with the app's title, question and note.
-#[trial]
-fn the_unsaved_question_can_ask_as_a_document_app_does() {
-    let host = Rc::new(RefCell::new(DialogHost::new()));
-    let mut fixture = running(&host);
-    fixture.os(Os::Linux);
-    host.borrow_mut().open(HostedUnsavedChangesDialog::new(
-        UnsavedChangesDialog::new(CloseScope::Close, "poster.pdf")
-            .document_wording(true)
-            .title("Save changes to “poster.pdf” before closing?")
-            .message("Your changes will be lost if you don't save them."),
-    ));
-    fixture.idle(6);
-    let at = |name: &str| fixture.by_label(name).unwrap_or_else(|| panic!("{name:?} is a button")).rect.min.x;
-    assert!(at("Don't Save") < at("Cancel") && at("Cancel") < at("Save"), "Don't Save, Cancel, Save");
-    assert!(fixture.texts().iter().any(|run| run.text.contains("before closing?")), "the app's title is shown");
 }
 
 /// A row that fills the dialog's width and spreads its children (a count at the start, a Remove button at the end)
