@@ -382,8 +382,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('os: \'["ubuntu-latest"]\'', source)
         self.assertIn('os: \'["windows-latest","macos-latest"]\'', source)
         self.assertIn("if: needs.platforms.outputs.platform == 'true'", source)
-        # Pull requests run Linux only, unless labelled full-ci; every other event runs every leg.
+        # Pull requests run Linux only, unless labelled full-ci; every other event runs every leg,
+        # except (fork only) a push to xc/base, the fork's trunk.
         self.assertIn("&& (github.event_name != 'pull_request'"
+                      " && !(github.event_name == 'push' && github.ref == 'refs/heads/xc/base')"
                       " || contains(github.event.pull_request.labels.*.name, 'full-ci'))", source)
         # Every leg reads the test selection of the platforms job.
         self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n", source)
