@@ -307,6 +307,9 @@ impl Vp9Encoder {
     /// Bitrate mode: re-code a key frame outside [`KEY_BAND`] of its target. Bits are modelled as
     /// `a * step^-k`, with `k` = 1 until two trials give a slope.
     fn fit_key(&self, y: &[u8], u: &[u8], v: &[u8], target: f64, mut qidx: u8, mut coded: Coded) -> (u8, Coded) {
+        // How far a size is outside the band, as a ratio (0 inside it).
+        let miss = |bits: f64| (KEY_BAND.0 * target / bits).max(bits / (KEY_BAND.1 * target)).max(1.0).ln();
+        let mut best: Option<(f64, u8, Coded)> = None;
         let mut last: Option<(f64, f64)> = None;
         for _ in 0..KEY_RECODES {
             let bits = coded.data.len() as f64 * 8.0;
@@ -324,9 +327,16 @@ impl Vp9Encoder {
                 break;
             }
             let Some(next) = self.code(y, u, v, true, q) else { break };
+            // Keep the trial nearest the band; a later one can overshoot further than an earlier one.
+            if best.as_ref().is_none_or(|b| miss(bits) < b.0) {
+                best = Some((miss(bits), qidx, coded));
+            }
             (qidx, coded) = (q, next);
         }
-        (qidx, coded)
+        match best {
+            Some((m, q, c)) if m < miss(coded.data.len() as f64 * 8.0) => (q, c),
+            _ => (qidx, coded),
+        }
     }
 
     fn rc_update(&mut self, key: bool, qidx: u8, bytes: usize) {

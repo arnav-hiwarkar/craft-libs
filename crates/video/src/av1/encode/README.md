@@ -46,7 +46,7 @@ the feature and supports 8- and 10-bit input.
   from neighbour / co-located / parent candidates, a whole-sample diamond search and half- then
   quarter-sample refinement (`allow_high_precision_mv` = 0); the normative 8-tap `EIGHTTAP`
   prediction for luma and chroma; skip blocks; per-block intra / inter choice.
-- **Static blocks** (`EncoderConfig::static_skip`, on by default): an inter frame compares its
+- **Static blocks** (`Encoder::set_static_skip`, on by default): an inter frame compares its
   source with the source of the reference, per 8x8 block in all planes. A block that is static
   all through is coded as a zero-motion (`GLOBALMV`) skip block, a copy of the reference, with no
   search; a change re-enables the full decision for its blocks. `Encoder::static_skipped_samples`

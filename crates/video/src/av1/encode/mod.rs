@@ -62,9 +62,6 @@ pub struct EncoderConfig {
     pub color_primaries: u8,
     pub transfer_characteristics: u8,
     pub matrix_coefficients: u8,
-    /// Code blocks whose source is unchanged since the previous frame as zero-motion skip blocks
-    /// (a copy of the previous reconstruction) without any search. On by default.
-    pub static_skip: bool,
 }
 
 impl EncoderConfig {
@@ -82,7 +79,6 @@ impl EncoderConfig {
             color_primaries: 1,
             transfer_characteristics: 1,
             matrix_coefficients: 1,
-            static_skip: true,
         }
     }
 }
@@ -287,6 +283,8 @@ pub struct Encoder {
     frame_num: u64,
     refr: Option<RefFrame>,
     rc: Option<RateState>,
+    /// See [`Encoder::set_static_skip`].
+    static_skip: bool,
     /// Luma samples coded as static skip blocks over all frames.
     static_samples: u64,
 }
@@ -328,7 +326,7 @@ impl Encoder {
                 Some(RateState { frame_bits, q, key_off: -24.0, slope: RC_SLOPE, prev_inter: None, debt: 0.0 })
             }
         };
-        let mut enc = Encoder { cfg, geom, level, seq_obu: Vec::new(), frame_num: 0, refr: None, rc, static_samples: 0 };
+        let mut enc = Encoder { cfg, geom, level, seq_obu: Vec::new(), frame_num: 0, refr: None, rc, static_skip: true, static_samples: 0 };
         let payload = enc.sequence_header_payload();
         obu(OBU_SEQUENCE_HEADER, &payload, &mut enc.seq_obu);
         Ok(enc)
@@ -637,7 +635,7 @@ impl Encoder {
         self.static_samples += rf.static_samples;
         // The source travels with the reconstruction made from it, so the next frame compares
         // against the source of exactly the reference it would copy.
-        if self.cfg.static_skip {
+        if self.static_skip {
             rf.src = Some(src);
         }
         self.refr = Some(rf);
@@ -705,6 +703,13 @@ impl Encoder {
     #[doc(hidden)]
     pub fn last_loop_filter_level(&self) -> Option<u32> {
         self.refr.as_ref().map(|r| r.lf_level)
+    }
+
+    /// Code blocks whose source is unchanged since the previous frame as zero-motion skip blocks
+    /// (a copy of the previous reconstruction) without any search. On by default; takes effect
+    /// from the frame after the next one (the previous source is kept only while it is on).
+    pub fn set_static_skip(&mut self, on: bool) {
+        self.static_skip = on;
     }
 
     /// Luma samples coded as static zero-motion skip blocks (source unchanged since the previous

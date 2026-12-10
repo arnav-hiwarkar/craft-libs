@@ -88,11 +88,6 @@ pub struct EncoderConfig {
     pub colour_primaries: u8,
     pub transfer_characteristics: u8,
     pub matrix_coeffs: u8,
-    /// In P pictures, code a block whose source samples equal the previous picture's as a
-    /// zero-motion skip (a copy of the previous reconstruction), without searching other modes.
-    /// On by default; off, such blocks go through the full mode search again (slower, and the
-    /// bytes may differ).
-    pub static_skip: bool,
 }
 
 impl EncoderConfig {
@@ -110,7 +105,6 @@ impl EncoderConfig {
             colour_primaries: 1,
             transfer_characteristics: 1,
             matrix_coeffs: 1,
-            static_skip: true,
         }
     }
 }
@@ -216,10 +210,10 @@ impl RateCtl {
 }
 
 /// The reference picture of the next P picture: the previous picture's reconstruction, and the
-/// padded source it was coded from (for static-block reuse).
+/// padded source it was coded from (kept only while static-block reuse is on).
 struct RefPic {
     rec: [Vec<u16>; 3],
-    src: [Vec<u16>; 3],
+    src: Option<[Vec<u16>; 3]>,
 }
 
 /// HEVC encoder. Pictures come out in input order (no reordering: I and P only).
@@ -234,6 +228,8 @@ pub struct Encoder {
     reference: Option<RefPic>,
     recon: Option<[Vec<u16>; 3]>,
     rc: Option<RateCtl>,
+    /// See [`Encoder::set_static_skip`].
+    static_skip: bool,
     /// Luma samples coded by static-block reuse since the encoder was created.
     static_skipped: u64,
 }
@@ -293,7 +289,7 @@ impl Encoder {
         };
         let sets = [params::vps(&seq), params::sps(&seq), params::pps()];
         let rc = kbps.map(|k| RateCtl::new(k, &cfg));
-        Ok(Encoder { cfg, seq, sets, poc: 0, last_pts: None, reference: None, recon: None, rc, static_skipped: 0 })
+        Ok(Encoder { cfg, seq, sets, poc: 0, last_pts: None, reference: None, recon: None, rc, static_skip: true, static_skipped: 0 })
     }
 
     pub fn config(&self) -> &EncoderConfig {
@@ -328,7 +324,15 @@ impl Encoder {
         self.recon.as_ref()
     }
 
-    /// Luma samples coded as unchanged blocks by [`EncoderConfig::static_skip`] since the encoder
+    /// In P pictures, code a block whose source samples equal the previous picture's as a
+    /// zero-motion skip (a copy of the previous reconstruction), without searching other modes.
+    /// On by default; off, every block goes through the full mode search. Takes effect from the
+    /// picture after the next one (the previous source is kept only while it is on).
+    pub fn set_static_skip(&mut self, on: bool) {
+        self.static_skip = on;
+    }
+
+    /// Luma samples coded as unchanged blocks by [`Encoder::set_static_skip`] since the encoder
     /// was created (for tests and benchmark reports).
     pub fn static_skipped_samples(&self) -> u64 {
         self.static_skipped
@@ -404,7 +408,7 @@ impl Encoder {
         let refp = reference.map(|r| &r.rec);
         // The reference is always the reconstruction of `r.src`, so a block whose source is unchanged
         // is the block the reference already holds.
-        let ref_src = reference.filter(|_| self.cfg.static_skip).map(|r| &r.src);
+        let ref_src = reference.filter(|_| self.static_skip).and_then(|r| r.src.as_ref());
         let mut fc = FrameCoder::new(frame::FrameConfig { bit_depth: bd, width: w, height: h, kind, slice_qp: qp }, &src, refp, ref_src, me.as_ref());
 
         // slice_segment_header() (7.3.6.1)
@@ -446,7 +450,7 @@ impl Encoder {
             (0..h).flat_map(|y| p[y * stride..y * stride + w].iter().copied()).collect()
         };
         self.recon = Some([crop(&rec[0], w, ow, oh), crop(&rec[1], w / 2, ow / 2, oh / 2), crop(&rec[2], w / 2, ow / 2, oh / 2)]);
-        self.reference = Some(RefPic { rec, src });
+        self.reference = Some(RefPic { rec, src: self.static_skip.then_some(src) });
         self.static_skipped += static_skipped;
         self.last_pts = Some(pts);
         Ok(Packet { data, pts, dts: pts, keyframe: idr })

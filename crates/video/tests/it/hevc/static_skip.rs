@@ -19,7 +19,12 @@ struct Run {
 }
 
 fn encode(cfg: EncoderConfig, pics: &[Planes]) -> Run {
+    encode_with(cfg, true, pics)
+}
+
+fn encode_with(cfg: EncoderConfig, static_skip: bool, pics: &[Planes]) -> Run {
     let mut enc = Encoder::new(cfg).unwrap();
+    enc.set_static_skip(static_skip);
     let mut run = Run { packets: Vec::new(), recons: Vec::new(), skipped: Vec::new(), hvcc: enc.hvcc() };
     for p in pics {
         let packet = enc.encode(&Frame { y: &p[0], u: &p[1], v: &p[2], y_stride: W, uv_stride: W / 2 }).unwrap();
@@ -161,9 +166,7 @@ fn noisy_input_codes_the_same_bytes_without_reuse() {
         pics.push([noise(W * H), noise(W * H / 4), noise(W * H / 4)]);
     }
     let on = encode(cfg(RateControl::ConstantQp(28)), &pics);
-    let mut off_cfg = cfg(RateControl::ConstantQp(28));
-    off_cfg.static_skip = false;
-    let off = encode(off_cfg, &pics);
+    let off = encode_with(cfg(RateControl::ConstantQp(28)), false, &pics);
     assert_eq!(on.skipped.last(), Some(&0), "noise was reused");
     assert!(on.packets == off.packets, "static-block reuse changed the bytes of input with no unchanged block");
 }

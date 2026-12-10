@@ -34,17 +34,17 @@ fn frame(p: &Pic) -> Frame<'_> {
     Frame { y: &p.y, u: &p.u, v: &p.v, y_stride: W, uv_stride: W / 2 }
 }
 
-fn config(static_skip: bool) -> EncoderConfig {
+fn config() -> EncoderConfig {
     let mut cfg = EncoderConfig::new(W as u32, H as u32, 30, 1);
     cfg.rate = RateControl::ConstantQ(100);
-    cfg.static_skip = static_skip;
     cfg
 }
 
 /// Encodes `pics`; returns the packets, the reconstruction after each frame and the static luma
 /// samples each frame skipped.
-fn encode(cfg: EncoderConfig, pics: &[Pic]) -> (Vec<Vec<u8>>, Vec<[Vec<u16>; 3]>, Vec<u64>) {
-    let mut enc = Encoder::new(cfg).unwrap();
+fn encode(static_skip: bool, pics: &[Pic]) -> (Vec<Vec<u8>>, Vec<[Vec<u16>; 3]>, Vec<u64>) {
+    let mut enc = Encoder::new(config()).unwrap();
+    enc.set_static_skip(static_skip);
     let (mut packets, mut recs, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     for p in pics {
         let before = enc.static_skipped_samples();
@@ -92,7 +92,7 @@ fn mad(rec: &[u16], src: &[u16], x: usize, y: usize) -> f64 {
 fn a_change_is_coded_again_and_the_reference_follows_it() {
     let (a, b) = ((16, 16), (80, 64));
     let pics: Vec<Pic> = [a, a, a, b, b, b].iter().map(|&(x, y)| pic(x, y, 0)).collect();
-    let (packets, recs, skipped) = encode(config(true), &pics);
+    let (packets, recs, skipped) = encode(true, &pics);
     assert_decodes_to_reconstruction(&packets, &recs);
     let full = (W * H) as u64;
     assert_eq!(skipped[0], 0, "a key frame has no reference to copy");
@@ -114,8 +114,8 @@ fn a_change_is_coded_again_and_the_reference_follows_it() {
 /// frames skip, and a frame where everything changed skips nothing.
 #[test]
 fn held_to_motion_seam_decodes_and_skips_only_held_frames() {
-    let pics: Vec<Pic> = (0..6).map(|i| pic(16 + 8 * i.saturating_sub(2), 16, i.saturating_sub(2) as u16)).collect();
-    let (packets, recs, skipped) = encode(config(true), &pics);
+    let pics: Vec<Pic> = (0usize..6).map(|i| pic(16 + 8 * i.saturating_sub(2), 16, i.saturating_sub(2) as u16)).collect();
+    let (packets, recs, skipped) = encode(true, &pics);
     assert_decodes_to_reconstruction(&packets, &recs);
     assert!(skipped[1] > 0, "the held frame copies static blocks: {skipped:?}");
     assert!(skipped[3..].iter().all(|&s| s == 0), "frames where every sample changed skip nothing: {skipped:?}");
@@ -126,8 +126,8 @@ fn held_to_motion_seam_decodes_and_skips_only_held_frames() {
 #[test]
 fn a_clip_where_every_block_changes_codes_the_same_bytes_either_way() {
     let pics: Vec<Pic> = (0..5).map(|i| pic(16 + 4 * i, 16 + 2 * i, i as u16)).collect();
-    let (on, _, skipped) = encode(config(true), &pics);
-    let (off, _, _) = encode(config(false), &pics);
+    let (on, _, skipped) = encode(true, &pics);
+    let (off, _, _) = encode(false, &pics);
     assert!(skipped.iter().all(|&s| s == 0), "nothing is static: {skipped:?}");
     assert!(on == off, "static skipping changed the bytes of a clip with no static block");
 }
