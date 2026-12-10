@@ -42,6 +42,10 @@ on:
         description: Maximum permitted VMAF point decline
         type: number
         default: 0
+      threads:
+        description: JSON array of Rayon pins with adapters (2, 4, 10)
+        type: string
+        default: '[2,10]'
 
 concurrency:
   group: codec-bench-${{ github.repository }}-${{ github.ref }}-${{ inputs.codec }}-${{ inputs.backend }}-${{ inputs.fixture }}
@@ -148,7 +152,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, macos-15]
-        threads: [2, 10]
+        threads: ${{ fromJSON(inputs.threads || '[2,10]') }}
     uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@46f068fbcbfe73bb6af19c33c3211d0247674a4c
     with:
       base-sha: ${{ inputs.base-sha }}
