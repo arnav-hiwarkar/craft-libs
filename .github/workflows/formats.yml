@@ -2,7 +2,7 @@ name: Shared format crates
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths:
       - "crates/xml/**"
       - "crates/mime/**"
@@ -88,8 +88,9 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
+          toolchain: stable
           components: clippy
           targets: wasm32-unknown-unknown
       - name: Clippy, each feature alone
