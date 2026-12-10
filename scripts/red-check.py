@@ -16,7 +16,7 @@ HEAD and spliced onto the base's non-test code, each back into its own inline mo
 base lacks leaves its tests not run); test files are copied byte-exact. Everything else stays as on
 the base.
 
-Changed tests are `#[test]` / `#[..::test]` functions that are new or whose text changed
+Changed tests are `#[test]` / `#[..::test]` functions and craft-ui `#[trial]`s that are new or whose text changed
 (attributes included, whitespace ignored), keyed by file and module path. Each test binary runs on
 its own, by exact path (`cargo test -p <pkg> --all-features --lib|--test <t> -- --exact <paths>`).
 
@@ -120,7 +120,9 @@ MOD_BLOCK = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*\{")
 MOD_DECL = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
 ENDS_AT_SEMI = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static|let|use|type|extern\s+crate)\b(?!\s+(?:fn|unsafe|async|extern)\b)")
 FN = re.compile(r"(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe|extern\s*(?:\"[^\"]*\")?)\s+)*fn\s+(\w+)")
-TEST_ATTR = re.compile(r"#\s*\[\s*(?:\w+\s*::\s*)*test\s*(?:\]|\()")
+TEST_ATTR = re.compile(r"#\s*\[\s*(?:\w+\s*::\s*)*(?:test|trial)\s*(?:\]|\()")
+# craft-ui's `#[trial]`: run by a test executable's libtest-mimic `main`, named like a libtest test.
+TRIAL_ATTR = re.compile(r"#\[(?:\w+::)*trial[\]\(]")
 
 
 def matching(b, i):
@@ -325,10 +327,33 @@ def module_path(rel, crate_root_dir):
     return tuple(parts)
 
 
-def binary_for(rel, targets):
+MOUNT = re.compile(r"#\s*\[\s*path\s*=\s*\"([^\"]+)\"\s*\]\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+
+
+def mounts(targets, read):
+    """[(file relative to the package, module path)] that the lib root includes with `#[path]`,
+    such as `#[path = "../tests/it/main.rs"] mod integration;` (docs/authoring.md), by `read`
+    (package-relative path -> text or None)."""
+    found = []
+    for kind, _name, root, _harness in targets:
+        if kind != "lib":
+            continue
+        text = read(root)
+        for m in MOUNT.finditer(re.sub(r"//[^\n]*", "", text or "")):
+            found.append((posixpath.normpath((PurePosixPath(root).parent / m.group(1)).as_posix()), (m.group(2),)))
+    return found
+
+
+def binary_for(rel, targets, mounted=()):
     """(cargo target flag list, module path) of the file `rel` (relative to its package) among the
-    package's `targets` [(kind, name, root file relative to the package, harness)], or None."""
+    package's `targets` [(kind, name, root file relative to the package, harness)] and the lib's
+    `#[path]` `mounted` files, or None."""
     p = PurePosixPath(rel)
+    for root, prefix in mounted:
+        rootp = PurePosixPath(root)
+        mod = module_path(rel, rootp.parent) if rootp.name in ("main.rs", "mod.rs") else (() if p == rootp else None)
+        if mod is not None:
+            return ["--lib"], prefix + mod
     for kind, name, root, harness in targets:
         if not harness:
             continue
@@ -473,11 +498,15 @@ def plan(pkgs, read_head, read_base, changed):
                 continue
             owner = package_of(path, pkgs)
             label = f"{path}::{'::'.join(key[0] + (key[1],))}"
-            found = owner and binary_for(PurePosixPath(anchor).relative_to(owner[1]).as_posix() if owner[1] != "." else anchor, owner[2])
+            in_package = (lambda q, d=owner[1]: q if d == "." else f"{d}/{q}") if owner else None
+            mounted = mounts(owner[2], lambda q: read_head(in_package(q))) if owner else ()
+            found = owner and binary_for(PurePosixPath(anchor).relative_to(owner[1]).as_posix() if owner[1] != "." else anchor, owner[2], mounted)
             if not found:
                 not_runnable.append(label)
                 continue
             flags, mod = found
+            if flags == ["--lib"] and TRIAL_ATTR.search(text):
+                flags = ["--tests"]  # a library's trials run in its test executables
             full = "::".join(mod + extra + key[0] + (key[1],))
             runs.setdefault((owner[0], tuple(flags)), []).append(full)
             tests.append((owner[0], full))
