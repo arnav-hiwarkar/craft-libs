@@ -113,9 +113,9 @@ jobs:
   # budget beside Linux's. The lint legs keep no cache (`lint-cache: false`) for the same reason; a
   # cold lint leg is still shorter than its gate leg.
   native:
-    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Workspace
     needs: platforms
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["ubuntu-latest"]'
@@ -193,7 +193,9 @@ jobs:
   native-platforms:
     name: Workspace
     needs: platforms
-    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
+    # No XC_QUICK guard of its own: it needs `platforms`, which has one, so it skips with it
+    # (scripts/test-workspace-tests.py pins this condition).
+    if: needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["windows-latest","macos-latest"]'
