@@ -68,7 +68,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       # workspace.yml's Linux leg inputs and gate.yml's defaults, so the cache key is the same.
       - name: Setup
-        uses: arnav-hiwarkar/craft-common-actions/actions/gate-setup@xc/base
+        uses: arnav-hiwarkar/craft-common-actions/actions/gate-setup@1d75b991611e03e9559432467b890d4b8ccba6cb
         with:
           craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
           require-craft-fonts: true
