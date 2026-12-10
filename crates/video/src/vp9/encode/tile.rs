@@ -250,6 +250,9 @@ pub struct FrameParams<'a> {
     pub phases: Option<PhasePlanes>,
     /// Encoder-side motion hints from the previous frame (by MI position).
     pub prev_mvs: Option<&'a [Mv]>,
+    /// The padded source of the frame the reference was reconstructed from (inter frames with
+    /// static skip on): blocks whose source equals it are copied from the reference.
+    pub prev_src: Option<[&'a [u8]; 3]>,
     /// Lagrangian multipliers: per bit, in SAD and in squared-error units.
     pub lambda_sad: f64,
     pub lambda_sse: f64,
@@ -273,6 +276,8 @@ pub(super) struct CodedTile {
     rec: [(Vec<u8>, usize); 3],
     writer: Writer,
     pub(super) counts: Vec<[u32; 2]>,
+    /// Visible luma samples coded as static skips.
+    pub(super) static_samples: u64,
 }
 
 impl CodedTile {
@@ -312,10 +317,14 @@ pub(super) struct Tile<'a> {
     left_part: Vec<u8>,
     /// Motion vectors of the four 8×8 blocks evaluated for the current 16×16 area.
     pending: [(usize, usize, Mv); 4],
+    /// Visible luma size of the frame.
+    vis: (usize, usize),
+    static_samples: u64,
 }
 
 impl<'a> Tile<'a> {
     pub(super) fn new(f: &'a FrameParams<'a>, planes: &'a [Plane; 3], col_start: usize, col_end: usize) -> Tile<'a> {
+        let vis = (planes[0].vis_w, planes[0].vis_h);
         let mi_stride = col_end - col_start;
         // Interior tile boundaries are superblock aligned. Only the last strip can need padding.
         let padded_cols = mi_stride.next_multiple_of(8);
@@ -345,6 +354,8 @@ impl<'a> Tile<'a> {
             above_part: vec![0; padded_cols],
             left_part: vec![0; 8],
             pending: [(usize::MAX, 0, Mv::ZERO); 4],
+            vis,
+            static_samples: 0,
         }
     }
 
@@ -367,6 +378,7 @@ impl<'a> Tile<'a> {
             rec: self.planes.map(|p| (p.rec, p.stride)),
             writer: self.w,
             counts,
+            static_samples: self.static_samples,
         }
     }
 
@@ -409,19 +421,22 @@ impl<'a> Tile<'a> {
             self.w.put(false, prob(0)); // PARTITION_NONE
             if key {
                 self.intra_block(r, c);
+            } else if self.is_static(r, c, 1) {
+                self.inter_block(r, c, BLOCK_8X8, Mv::ZERO, true);
             } else {
                 let mv = self.pending.iter().find(|p| p.0 == r && p.1 == c).map(|p| p.2);
                 let mv = mv.unwrap_or_else(|| self.search(r, c, BLOCK_8X8).0);
-                self.inter_block(r, c, BLOCK_8X8, mv);
+                self.inter_block(r, c, BLOCK_8X8, mv, false);
             }
             self.above_part[local_c] = 15 >> 1;
             self.left_part[r & 7] = 15 >> 1;
             return;
         }
         if !key && bsize == BLOCK_16X16 && has_rows && has_cols {
-            if let Some(mv) = self.decide16(r, c) {
+            let chosen = if self.is_static(r, c, 2) { Some((Mv::ZERO, true)) } else { self.decide16(r, c).map(|mv| (mv, false)) };
+            if let Some((mv, static_block)) = chosen {
                 self.w.put(false, prob(0)); // PARTITION_NONE
-                self.inter_block(r, c, BLOCK_16X16, mv);
+                self.inter_block(r, c, BLOCK_16X16, mv, static_block);
                 for i in 0..2 {
                     self.above_part[local_c + i] = 15 >> 2;
                     self.left_part[(r & 7) + i] = 15 >> 2;
@@ -809,7 +824,7 @@ impl<'a> Tile<'a> {
         let (mv16, j16) = self.search(r, c, BLOCK_16X16);
         let lambda = self.f.lambda_sad;
         // A near-perfect 16×16 prediction needs no split.
-        if j16 < 2.0 * 256.0 / 256.0 * 16.0 {
+        if j16 < 32.0 {
             return Some(mv16);
         }
         let mut j8 = lambda * 4.0; // partition split + three more blocks of mode info (≈ 4 bits)
@@ -829,8 +844,26 @@ impl<'a> Tile<'a> {
         }
     }
 
-    /// Code an inter block with motion vector `mv`.
-    fn inter_block(&mut self, r: usize, c: usize, bsize: u8, mv: Mv) {
+    /// True when the `n8`×`n8` MI block at (`r`, `c`) has the same Y, U and V source as the frame
+    /// the reference was made from. Its zero-motion prediction is then an exact copy of the
+    /// reference block. Reads only immutable frame data, so tiles stay independent.
+    fn is_static(&self, r: usize, c: usize, n8: usize) -> bool {
+        let Some(prev) = self.f.prev_src else { return false };
+        self.planes.iter().zip(prev).enumerate().all(|(plane, (p, prev))| {
+            let samples_per_mi = if plane == 0 { 8 } else { 4 };
+            let n = n8 * samples_per_mi;
+            let (local_x, frame_x, y0) = ((c - self.col_start) * samples_per_mi, c * samples_per_mi, r * samples_per_mi);
+            (y0..y0 + n).all(|y| {
+                let cur = p.src.get(y * p.src_stride + local_x..).and_then(|row| row.get(..n));
+                let old = prev.get(y * p.src_stride + frame_x..).and_then(|row| row.get(..n));
+                cur.is_some() && cur == old
+            })
+        })
+    }
+
+    /// Code an inter block with motion vector `mv`. A `static_block` (zero vector, see
+    /// [`Tile::is_static`]) is coded as a skip with no residual: the reference block as it is.
+    fn inter_block(&mut self, r: usize, c: usize, bsize: u8, mv: Mv, static_block: bool) {
         let (mi_rows, mi_cols) = (self.f.mi_rows, self.f.mi_cols);
         let n8 = if bsize == BLOCK_16X16 { 2 } else { 1 };
         let n = 8 * n8;
@@ -878,6 +911,10 @@ impl<'a> Tile<'a> {
             for ty in (0..bn).step_by(4) {
                 for tx4 in (0..bn).step_by(4) {
                     let (x, y) = (bx + tx4, by + ty);
+                    if static_block {
+                        blocks.push((plane, x, y, [0; 16], 0));
+                        continue;
+                    }
                     let mut res = [0i32; 16];
                     for i in 0..4 {
                         for j in 0..4 {
@@ -903,6 +940,10 @@ impl<'a> Tile<'a> {
             }
         }
         let skip = !any;
+        if static_block {
+            let (vw, vh) = self.vis;
+            self.static_samples += (vw.saturating_sub(c * 8).min(n) * vh.saturating_sub(r * 8).min(n)) as u64;
+        }
         let avail_u = r > 0;
         let avail_l = c > self.col_start;
         let above = avail_u.then(|| self.mi_at(r - 1, c));
@@ -925,22 +966,7 @@ impl<'a> Tile<'a> {
         };
         self.w.ctx(true, probs::IS_INTER + inter_ctx);
         // single_ref_p1 = 0 (LAST_FRAME); context for single-reference LAST neighbours.
-        let ref_ctx = match (above, left) {
-            (Some(a), Some(l)) => match (a.inter, l.inter) {
-                (false, false) => 2,
-                (false, true) => 4,
-                (true, false) => 4,
-                (true, true) => 4,
-            },
-            (Some(m), None) | (None, Some(m)) => {
-                if m.inter {
-                    4
-                } else {
-                    2
-                }
-            }
-            (None, None) => 2,
-        };
+        let ref_ctx = if above.is_some_and(|m| m.inter) || left.is_some_and(|m| m.inter) { 4 } else { 2 };
         self.w.ctx(false, probs::SINGLE_REF + ref_ctx * 2);
         self.w.tree(&INTER_MODE_TREE, mode - NEARESTMV, |i| P::Ctx((probs::INTER_MODE + mctx * 3 + i) as u16));
         if mode == NEWMV {

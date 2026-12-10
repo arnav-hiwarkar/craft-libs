@@ -165,10 +165,14 @@ pub struct Vp9Encoder {
     base_qidx: u8,
     lossless: bool,
     since_key: u32,
-    /// The reconstruction of the last frame (the LAST reference): planes at their strides.
+    /// The last frame (the LAST reference): its reconstruction together with the source it was
+    /// coded from, stored in one assignment so a static-block check can never compare against a
+    /// source other than the one the reference was made from.
     reference: Option<[Plane; 3]>,
     mvs: Vec<Mv>,
     rc: RateControl,
+    static_skip: bool,
+    static_skipped: u64,
 }
 
 fn quality_to_qidx(q: u8) -> u8 {
@@ -192,7 +196,21 @@ impl Vp9Encoder {
             reference: None,
             mvs: vec![],
             rc: RateControl { key_complexity: None, inter_complexity: None, debt: 0.0, last_inter_q: None },
+            static_skip: true,
+            static_skipped: 0,
         }
+    }
+
+    /// Code blocks of an inter frame whose source equals the previous frame's source exactly as
+    /// zero-motion skips (a copy of the reference, no residual) without searching them. On by
+    /// default; off codes every block with the full search.
+    pub fn set_static_skip(&mut self, on: bool) {
+        self.static_skip = on;
+    }
+
+    /// Luma samples (visible area) coded as static skips so far.
+    pub fn static_skipped_samples(&self) -> u64 {
+        self.static_skipped
     }
 
     pub fn config(&self) -> &EncoderConfig {
@@ -346,13 +364,14 @@ impl Vp9Encoder {
         let target = self.frame_target(key);
         let qidx = self.pick_qidx(key, target);
         let Some(coded) = self.code(y, u, v, key, qidx) else { return empty() };
-        let (qidx, Coded { data, planes, mi, level }) = match target {
+        let (qidx, Coded { data, planes, mi, level, static_samples }) = match target {
             Some(target) if key => self.fit_key(y, u, v, target, qidx, coded),
             _ => (qidx, coded),
         };
         // State for the next frame.
         self.mvs = mi.iter().map(|m| if m.inter { m.mv } else { Mv::ZERO }).collect();
         self.reference = Some(planes);
+        self.static_skipped += static_samples;
         self.since_key = if key { 1 } else { self.since_key + 1 };
         self.rc_update(key, qidx, data.len());
         EncodedFrame { data, key, q_idx: qidx, filter_level: level }
@@ -396,7 +415,14 @@ impl Vp9Encoder {
         };
         let prev = (!key && self.mvs.len() == mi_cols * mi_rows).then_some(&self.mvs[..]);
         let phases = refs.as_ref().map(|r| mc::PhasePlanes::new(&r[0], 48));
-        let fp = tile::FrameParams { key, quant, mi_cols, mi_rows, refs, phases, prev_mvs: prev, lambda_sad: lambda_sse.sqrt(), lambda_sse };
+        let prev_src = match &self.reference {
+            Some(r) if self.static_skip && !key && r.iter().zip(&planes).all(|(a, b)| a.w == b.w && a.src.len() == b.src.len()) => {
+                Some(std::array::from_fn(|i| &r[i].src[..]))
+            }
+            _ => None,
+        };
+        let fp =
+            tile::FrameParams { key, quant, mi_cols, mi_rows, refs, phases, prev_mvs: prev, prev_src, lambda_sad: lambda_sse.sqrt(), lambda_sse };
         let offset = |t: usize| (((t * sb_cols) >> max_log2) << 3).min(mi_cols);
         let coded = map_columns(tile_cols, |t| tile::Tile::new(&fp, &planes, offset(t), offset(t + 1)).code());
         drop(fp);
@@ -405,7 +431,9 @@ impl Vp9Encoder {
         let mut mi = Vec::new();
         let mut writers = Vec::with_capacity(tile_cols);
         let mut counts = vec![[0u32; 2]; probs::NPROBS];
+        let mut static_samples = 0;
         for tile in coded {
+            static_samples += tile.static_samples;
             for (sum, local) in counts.iter_mut().zip(&tile.counts) {
                 sum[0] += local[0];
                 sum[1] += local[1];
@@ -482,7 +510,7 @@ impl Vp9Encoder {
         if out.last().is_some_and(|b| b & 0xe0 == 0xc0) {
             out.push(0);
         }
-        Some(Coded { data: out, planes, mi, level })
+        Some(Coded { data: out, planes, mi, level, static_samples })
     }
 }
 
@@ -492,6 +520,8 @@ struct Coded {
     planes: [Plane; 3],
     mi: Vec<Mi>,
     level: u8,
+    /// Luma samples coded as static skips.
+    static_samples: u64,
 }
 
 /// The q index whose AC step is nearest `step` (at least 4, the step of q index 0).
