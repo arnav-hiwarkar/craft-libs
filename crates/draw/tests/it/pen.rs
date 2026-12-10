@@ -266,6 +266,38 @@ fn space_during_a_close_drag_moves_the_out_handle_with_the_anchor() {
     }
 }
 
+#[trial]
+fn space_during_a_close_drag_uses_the_current_alt_state_on_release() {
+    for smooth in [false, true] {
+        for start_mods in [Modifiers::NONE, Modifiers::ALT] {
+            for end_mods in [Modifiers::NONE, Modifiers::ALT] {
+                let mut pen = handed_from(Knot::new(doc(60.0, 60.0), doc(20.0, 60.0), doc(100.0, 60.0), smooth));
+                let first = pen.at(60.0, 60.0);
+                pen.press(first, Modifiers::NONE);
+                pen.move_to(first + vec2(0.0, 30.0), start_mods);
+                let before = pen.draft().knots[0];
+                pen.space(true);
+                let end = first + vec2(10.0, 30.0);
+                pen.move_to(end, end_mods);
+                pen.release(end, end_mods);
+                let done = pen.filed().expect("close drag commits while Space is held");
+                assert!(done.closed);
+                let expected = Knot::new(
+                    before.anchor + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    before.in_ctrl + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    before.out_ctrl + craft_behavior::kurbo::Vec2::new(10.0, 0.0),
+                    smooth && !end_mods.alt,
+                );
+                assert_eq!(done.knots[0], expected, "{smooth} {start_mods:?} {end_mods:?}");
+                pen.space(false);
+                pen.click_doc(220.0, 200.0);
+                assert_eq!(pen.draft().knots.len(), 1);
+                assert!(!pen.draft().knots[0].smooth);
+            }
+        }
+    }
+}
+
 /// ⇧ during a close drag turns the closing segment's handle to the nearest 45° ray.
 #[trial]
 fn shift_during_a_close_drag_turns_the_closing_handle_to_45_degrees() {
@@ -1397,4 +1429,93 @@ fn a_shift_press_on_the_first_anchor_still_closes_the_path() {
     assert!(done.closed, "⇧ on the first anchor closes");
     assert_eq!(done.knots.len(), 3, "no snapped anchor is added: {:?}", done.knots);
     assert_eq!(done.knots[0].anchor, doc(100.0, 300.0), "the first anchor keeps its place");
+}
+
+/// A draft whose last anchor is smooth: a click at (60, 150), then a drag from (200, 150) to (260, 150), so the out
+/// handle ends at (260, 150) and the in handle at (140, 150).
+fn smooth_last() -> Pen {
+    let mut pen = pen();
+    pen.click_doc(60.0, 150.0);
+    let (from, to) = (pen.at(200.0, 150.0), pen.at(260.0, 150.0));
+    pen.drag(from, to, Modifiers::NONE);
+    pen
+}
+
+// The Pen takes a handle end as the path overlay takes its parts: within the theme's hit target, not only within the
+// click slop, so an ⌥ press beside the drawn dot still grabs the handle.
+#[trial]
+fn an_alt_press_beside_a_handle_end_grabs_that_handle() {
+    let mut pen = smooth_last();
+    let before = pen.draft();
+    assert_eq!(before.knots.len(), 2);
+    // Six points off the out handle's end: outside the 3-point slop, inside the 8-point hit target.
+    let (from, to) = (pen.at(260.0, 156.0), pen.at(260.0, 106.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let after = pen.draft();
+    assert_eq!(after.knots.len(), 2, "no anchor is added");
+    let (was, now) = (&before.knots[1], &after.knots[1]);
+    assert_eq!(now.anchor, was.anchor, "the anchor stays");
+    assert_eq!(now.in_ctrl, was.in_ctrl, "the other handle stays");
+    // The handle moves by the pointer's travel, (0, -50), without first jumping onto the press point.
+    assert!(near(now.out_ctrl, was.out_ctrl + (doc(260.0, 106.0) - doc(260.0, 156.0)), 0.01), "the out handle: {:?}", now.out_ctrl);
+}
+
+// While drawing, the out handle of the anchor before the last shapes the last segment: it shows and an ⌥ drag moves it
+// alone, the drawing going on from the last anchor.
+#[trial]
+fn an_alt_drag_moves_the_out_handle_of_the_anchor_before_the_last() {
+    let mut pen = smooth_last();
+    let (from, to) = (pen.at(300.0, 100.0), pen.at(340.0, 60.0));
+    pen.drag(from, to, Modifiers::NONE);
+    let before = pen.draft();
+    assert_eq!(before.knots.len(), 3);
+    let (from, to) = (pen.at(260.0, 150.0), pen.at(260.0, 200.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let after = pen.draft();
+    assert_eq!(after.knots.len(), 3, "no anchor is added");
+    assert_eq!(after.knots[2], before.knots[2], "the last anchor keeps its handles");
+    assert_eq!(after.knots[1].in_ctrl, before.knots[1].in_ctrl, "the other handle stays");
+    assert!(near(after.knots[1].out_ctrl, doc(260.0, 200.0), 0.01), "the out handle follows: {:?}", after.knots[1].out_ctrl);
+    pen.click_doc(380.0, 250.0);
+    assert_eq!(pen.draft().knots.len(), 4, "the next click goes on from the last anchor");
+}
+
+// A grabbed handle keeps the press's offset from its end, and its end, not the pointer, snaps: an ⌥ press 2 points left
+// of the out handle's end at (260, 150), dragged to 1 point right of a guide at x = 300, puts the end on the guide.
+#[trial]
+fn an_alt_dragged_handle_end_snaps_to_a_guide() {
+    let mut targets = SnapTargets::new();
+    targets.add(SnapTarget::new(Axis::Y, 300.0, SnapKind::Guide));
+    let snap = Snap::new(std::sync::Arc::new(targets), SnapOptions::default());
+    let fixture = ToolFixture::with_snap("Pen", PenTool::new(), view_of, snap, |_, _| {});
+    let mut pen = Pen { fixture, view: view_of, log: Vec::new() };
+    pen.click_doc(60.0, 150.0);
+    let (from, to) = (pen.at(200.0, 150.0), pen.at(260.0, 150.0));
+    pen.drag(from, to, Modifiers::NONE);
+    let (from, to) = (pen.at(258.0, 150.0), pen.at(301.0, 150.0));
+    pen.drag(from, to, Modifiers::ALT);
+    let out = pen.draft().knots[1].out_ctrl;
+    assert!(near(out, doc(300.0, 150.0), 0.01), "the out handle's end is on the guide: {out:?}");
+}
+
+#[trial]
+fn alt_over_a_handle_end_shows_the_convert_point_cursor() {
+    use craft_behavior::{Cursor, PaintedCursor};
+    use craft_ui::primitives::ToolIcon;
+    let mut pen = smooth_last();
+    let mut icon_at = |x: f64, y: f64, modifiers: Modifiers| {
+        let at = pen.at(x, y);
+        pen.move_to(at, modifiers);
+        pen.fixture.fixture().frame(Vec::new());
+        match craft_ui::runtime::cursor::current(pen.fixture.fixture().ctx()) {
+            Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) => icon,
+            other => panic!("the Pen shows a tool cursor: {other:?}"),
+        }
+    };
+    let convert = ToolIcon::ConvertPoint.icon();
+    assert_eq!(icon_at(140.0, 152.0, Modifiers::ALT), convert, "⌥ over the in handle's end");
+    assert_eq!(icon_at(260.0, 150.0, Modifiers::ALT), convert, "⌥ over the out handle's end");
+    assert_ne!(icon_at(260.0, 150.0, Modifiers::NONE), convert, "no ⌥: the pen");
+    assert_ne!(icon_at(260.0, 150.0, Modifiers::ALT | Modifiers::COMMAND), convert, "⌥⌘: the Pen takes no ⌘ press");
+    assert_ne!(icon_at(320.0, 250.0, Modifiers::ALT), convert, "⌥ over empty canvas: the pen");
 }
