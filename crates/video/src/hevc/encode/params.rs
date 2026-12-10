@@ -21,7 +21,6 @@ pub fn nal_unit(nal_type: u8, rbsp: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Fixed coding structure of the encoder.
 pub const LOG2_CTB: u32 = 6;
 pub const LOG2_MIN_CB: u32 = 3;
 pub const LOG2_MIN_TB: u32 = 2;

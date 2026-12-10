@@ -37,7 +37,6 @@ pub trait Sink {
     fn terminate(&mut self, bin: u32);
 }
 
-/// Arithmetic encoder writing into a bit writer.
 pub struct CabacEncoder {
     pub ctx: Contexts,
     low: u32,
