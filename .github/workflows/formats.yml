@@ -23,6 +23,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/formats.yml"
   pull_request:
+    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
     paths:
       - "crates/xml/**"
       - "crates/mime/**"

@@ -8,6 +8,7 @@ on:
       - CLAUDE.md
       - .github/workflows/house-rules.yml
   pull_request:
+    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
     paths:
       - AGENTS.md
       - CLAUDE.md

@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   pull_request:
+    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
     paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   workflow_dispatch:
 

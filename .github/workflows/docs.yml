@@ -9,6 +9,7 @@ on:
     branches: [main]
     paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
   pull_request:
+    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
     paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
 
 concurrency:

@@ -5,6 +5,7 @@ name: Lockfile
 # Docs: https://gh.io/actions-lockfile
 on:
   pull_request:
+    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
   push:
     branches: [main]
   workflow_dispatch:

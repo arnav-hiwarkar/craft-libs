@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
   workflow_dispatch:
   # A full run on main every 6 hours that is never cancelled, so the caches are saved while pushes
   # to main cancel each other. The midnight run builds the Linux leg from source (`native`).
