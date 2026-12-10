@@ -809,7 +809,7 @@ impl<'a> Tile<'a> {
         let (mv16, j16) = self.search(r, c, BLOCK_16X16);
         let lambda = self.f.lambda_sad;
         // A near-perfect 16×16 prediction needs no split.
-        if j16 < 2.0 * 256.0 / 256.0 * 16.0 {
+        if j16 < 32.0 {
             return Some(mv16);
         }
         let mut j8 = lambda * 4.0; // partition split + three more blocks of mode info (≈ 4 bits)
@@ -925,22 +925,7 @@ impl<'a> Tile<'a> {
         };
         self.w.ctx(true, probs::IS_INTER + inter_ctx);
         // single_ref_p1 = 0 (LAST_FRAME); context for single-reference LAST neighbours.
-        let ref_ctx = match (above, left) {
-            (Some(a), Some(l)) => match (a.inter, l.inter) {
-                (false, false) => 2,
-                (false, true) => 4,
-                (true, false) => 4,
-                (true, true) => 4,
-            },
-            (Some(m), None) | (None, Some(m)) => {
-                if m.inter {
-                    4
-                } else {
-                    2
-                }
-            }
-            (None, None) => 2,
-        };
+        let ref_ctx = if above.is_some_and(|m| m.inter) || left.is_some_and(|m| m.inter) { 4 } else { 2 };
         self.w.ctx(false, probs::SINGLE_REF + ref_ctx * 2);
         self.w.tree(&INTER_MODE_TREE, mode - NEARESTMV, |i| P::Ctx((probs::INTER_MODE + mctx * 3 + i) as u16));
         if mode == NEWMV {
