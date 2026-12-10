@@ -1,0 +1,142 @@
+name: Codec benchmark
+
+on:
+  pull_request:
+    branches: [xc/base]
+    paths:
+      - '.github/workflows/bench.yml'
+      - '.github/bench/**'
+      - 'crates/video/examples/*_enc_bench.rs'
+      - 'crates/video/examples/encode_bench/**'
+  workflow_call:
+    inputs:
+      base-sha:
+        description: Fork baseline commit containing the bench examples
+        type: string
+        required: true
+      head-sha:
+        description: Fork candidate commit
+        type: string
+        required: true
+      codec:
+        description: hevc, vp9, or av1
+        type: string
+        required: true
+      backend:
+        description: native, or rav1e for AV1
+        type: string
+        default: native
+      cpu-gain:
+        description: Minimum CPU improvement percentage to prove
+        type: string
+        default: ''
+      memory-gain:
+        description: Minimum peak memory improvement percentage to prove
+        type: string
+        default: ''
+      max-vmaf-drop:
+        description: Maximum permitted VMAF point decline
+        type: number
+        default: 0
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec == '' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { codec: vp9, runner: ubuntu-24.04, pin: native-2, video: output.ivf }
+          - { codec: av1, runner: ubuntu-24.04, pin: native-10, video: output.ivf }
+          - { codec: hevc, runner: macos-15, pin: native-2, video: output.hevc }
+          - { codec: av1, runner: macos-15, pin: rav1e-10, video: output.ivf }
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@c683005e137cc85efe308a4a88c962d2c4e11a36
+    with:
+      base-sha: ${{ github.event.pull_request.head.sha }}
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      adapter: .github/bench/${{ matrix.pin }}-control.sh
+      runner: ${{ matrix.runner }}
+      tier: 1
+      case: E5
+      edit: e0
+      format: ${{ matrix.codec }}
+      quality: vmaf
+      video-file: ${{ matrix.video }}
+      artifact-name: control-${{ matrix.codec }}-${{ matrix.pin }}-${{ matrix.runner }}
+
+  seeded-cpu:
+    if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec == '' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the pinned gate and its CPU seed fixture
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: arnav-hiwarkar/craft-common-actions
+          ref: c683005e137cc85efe308a4a88c962d2c4e11a36
+          persist-credentials: false
+      - name: Require rejection of a five-percent CPU regression
+        env:
+          BENCH_CASE: SMOKE
+          BENCH_EDIT: e0
+          BENCH_FORMAT: h264
+          BENCH_TIER: '0'
+          BENCH_QUALITY: bytes
+        run: |
+          export BENCH_TOOLS="$GITHUB_WORKSPACE"
+          export BASE_DIR="$RUNNER_TEMP/base"
+          export HEAD_DIR="$RUNNER_TEMP/head"
+          export BENCH_SHARED="$RUNNER_TEMP/shared"
+          export BENCH_ADAPTER="$BENCH_TOOLS/tests/bench/fixtures/smoke-adapter.sh"
+          mkdir "$BASE_DIR" "$HEAD_DIR" "$BENCH_SHARED" "$RUNNER_TEMP"/{base,head}-build
+          touch "$HEAD_DIR/seed-cpu-regression"
+          for side in base head; do
+            BENCH_BUILD_DIR="$RUNNER_TEMP/$side-build" bash "$BENCH_ADAPTER" build
+          done
+          status=0
+          bash tools/bench/run-gate.sh || status=$?
+          test "$status" = 3
+          python3 - "$RUNNER_TEMP/bench-evidence/summary.json" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          result = json.loads(Path(sys.argv[1]).read_text())
+          assert result["verdict"] == "fail", result
+          assert result["metrics"]["cpu_s"]["status"] == "regression", result
+          assert result["quality"]["status"] == "pass", result
+          PY
+      - name: Upload observations and verdict
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codec-bench-seed
+          path: ${{ runner.temp }}/bench-evidence
+          if-no-files-found: error
+
+  compare:
+    if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+        threads: [2, 10]
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@c683005e137cc85efe308a4a88c962d2c4e11a36
+    with:
+      base-sha: ${{ inputs.base-sha }}
+      head-sha: ${{ inputs.head-sha }}
+      adapter: .github/bench/${{ inputs.backend }}-${{ matrix.threads }}.sh
+      runner: ${{ matrix.runner }}
+      tier: 1
+      case: E5
+      edit: e0
+      format: ${{ inputs.codec }}
+      quality: vmaf
+      video-file: ${{ inputs.codec == 'hevc' && 'output.hevc' || 'output.ivf' }}
+      cpu-gain: ${{ inputs.cpu-gain }}
+      memory-gain: ${{ matrix.runner == 'macos-15' && inputs.memory-gain || '' }}
+      max-vmaf-drop: ${{ inputs.max-vmaf-drop }}
+      artifact-name: codec-${{ inputs.codec }}-${{ inputs.backend }}-${{ matrix.runner }}-${{ matrix.threads }}
