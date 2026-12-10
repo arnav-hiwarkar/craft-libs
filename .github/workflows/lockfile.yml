@@ -30,7 +30,15 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # Checkout, GitHub API verification, and the pinned gh extension release asset.
+          allowed-endpoints: >
+            *.amazontrust.com:80
+            esm.ubuntu.com:443
+            motd.ubuntu.com:443
+            github.com:443
+            api.github.com:443
+            release-assets.githubusercontent.com:443
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false

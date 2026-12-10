@@ -30,6 +30,10 @@ jobs:
       CRAFT_I18N_DIR: ${{ github.workspace }}/craft-i18n
       CRAFT_I18N_REQUIRED: "1"
     steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
       - uses: actions/checkout@v7.0.1
         with:
           # The token isn't needed after checkout; cargo runs build scripts and proc macros from
@@ -51,7 +55,8 @@ jobs:
       # Pull requests restore the cache but never save one (a 1.1 GB entry per open PR otherwise).
       - uses: step-security/rust-cache@v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Fork only: seed the cache for PRs into xc/base.
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xc/base' }}
       # A lib build selects no dev-dependency, so craft-ui's `testing` stays off as in an app's
       # build: warnings that show only without it fail here.
       - name: Facade as an app builds it
