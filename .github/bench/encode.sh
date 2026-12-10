@@ -3,7 +3,7 @@
 set -euo pipefail
 
 selector=${0##*/}
-if [[ "$selector" =~ ^(footage|motion)-(native|rav1e)-(2|10)(-seed)?\.sh$ ]]; then
+if [[ "$selector" =~ ^(footage|motion)-(native|rav1e)-(2|4|10)(-seed)?\.sh$ ]]; then
     fixture=${BASH_REMATCH[1]}
     backend=${BASH_REMATCH[2]}
     export RAYON_NUM_THREADS=${BASH_REMATCH[3]}
