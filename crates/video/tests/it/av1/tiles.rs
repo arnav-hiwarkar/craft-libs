@@ -49,8 +49,11 @@ fn config(c: &Clip, q: u8) -> EncoderConfig {
     cfg
 }
 
-/// Encodes the clip; returns the packets and the reconstruction after each frame.
-fn encode(c: &Clip, q: u8) -> (Vec<Vec<u8>>, Vec<[Vec<u16>; 3]>) {
+/// Packets and the reconstruction after each frame.
+type Run = (Vec<Vec<u8>>, Vec<[Vec<u16>; 3]>);
+
+/// Encodes the clip.
+fn encode(c: &Clip, q: u8) -> Run {
     let mut enc = Encoder::new(config(c, q)).unwrap();
     let (mut packets, mut recs) = (Vec::new(), Vec::new());
     for [y, u, v] in &c.frames {
@@ -73,8 +76,8 @@ fn decode_matches_reconstruction(packets: &[Vec<u8>], recs: &[[Vec<u16>; 3]]) ->
     pics.extend(dec.flush_result().unwrap());
     assert_eq!(pics.len(), recs.len());
     for (i, (pic, rec)) in pics.iter().zip(recs).enumerate() {
-        for p in 0..3 {
-            assert!(pic.planes[p] == rec[p], "frame {i} plane {p}: decoded picture differs from the encoder reconstruction");
+        for (p, (decoded, expected)) in pic.planes.iter().zip(rec).enumerate() {
+            assert!(decoded == expected, "frame {i} plane {p}: decoded picture differs from the encoder reconstruction");
         }
     }
     let stats = dec.stats();
