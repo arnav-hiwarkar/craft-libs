@@ -1,4 +1,7 @@
-//! ffprobe as the external oracle for what the AV1 sequence header says.
+//! ffprobe as the external oracle for what the AV1 sequence header says, and encoder round trips
+//! through the crate's own decoder.
+
+mod static_skip;
 
 use std::process::Command;
 

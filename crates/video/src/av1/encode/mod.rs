@@ -62,6 +62,9 @@ pub struct EncoderConfig {
     pub color_primaries: u8,
     pub transfer_characteristics: u8,
     pub matrix_coefficients: u8,
+    /// Code blocks whose source is unchanged since the previous frame as zero-motion skip blocks
+    /// (a copy of the previous reconstruction) without any search. On by default.
+    pub static_skip: bool,
 }
 
 impl EncoderConfig {
@@ -79,6 +82,7 @@ impl EncoderConfig {
             color_primaries: 1,
             transfer_characteristics: 1,
             matrix_coefficients: 1,
+            static_skip: true,
         }
     }
 }
@@ -283,6 +287,8 @@ pub struct Encoder {
     frame_num: u64,
     refr: Option<RefFrame>,
     rc: Option<RateState>,
+    /// Luma samples coded as static skip blocks over all frames.
+    static_samples: u64,
 }
 
 impl Encoder {
@@ -322,7 +328,7 @@ impl Encoder {
                 Some(RateState { frame_bits, q, key_off: -24.0, slope: RC_SLOPE, prev_inter: None, debt: 0.0 })
             }
         };
-        let mut enc = Encoder { cfg, geom, level, seq_obu: Vec::new(), frame_num: 0, refr: None, rc };
+        let mut enc = Encoder { cfg, geom, level, seq_obu: Vec::new(), frame_num: 0, refr: None, rc, static_samples: 0 };
         let payload = enc.sequence_header_payload();
         obu(OBU_SEQUENCE_HEADER, &payload, &mut enc.seq_obu);
         Ok(enc)
@@ -525,6 +531,9 @@ impl Encoder {
         let g = &self.geom;
         let refr = if key { None } else { self.refr.as_ref() };
         let mut dec = Decider::new(g, self.cfg.bit_depth as u32, qidx, key, src, refr);
+        if let Some(prev) = refr.and_then(|r| r.src.as_ref()) {
+            dec.set_previous_source(prev);
+        }
         let mut tw = TileWriter::new(g, key, qidx, refr.map(|r| &*r.cdfs));
         for sbr in 0..g.sb_rows {
             tw.start_sb_row();
@@ -545,7 +554,7 @@ impl Encoder {
         payload.extend_from_slice(&tile);
         let mut out = Vec::with_capacity(payload.len() + 8);
         obu(OBU_FRAME, &payload, &mut out);
-        let rf = RefFrame { planes: dec.rec, mvs: dec.mvs, lf_level, cdfs };
+        let rf = RefFrame { planes: dec.rec, mvs: dec.mvs, lf_level, cdfs, src: None, static_samples: dec.static_samples };
         (out, rf)
     }
 
@@ -612,7 +621,7 @@ impl Encoder {
         self.check_frame(frame)?;
         let key = force_key || self.frame_num.is_multiple_of(self.cfg.keyint.max(1) as u64);
         let src = self.load_source(frame);
-        let (frame_obu, rf) = match self.cfg.rate {
+        let (frame_obu, mut rf) = match self.cfg.rate {
             RateControl::ConstantQ(q) => self.encode_frame(&src, key, q.max(1)),
             RateControl::Bitrate { .. } => match self.rc.take() {
                 Some(mut rc) => {
@@ -625,6 +634,12 @@ impl Encoder {
                 None => self.encode_frame(&src, key, 128),
             },
         };
+        self.static_samples += rf.static_samples;
+        // The source travels with the reconstruction made from it, so the next frame compares
+        // against the source of exactly the reference it would copy.
+        if self.cfg.static_skip {
+            rf.src = Some(src);
+        }
         self.refr = Some(rf);
         self.frame_num += 1;
         let mut data = Vec::with_capacity(frame_obu.len() + self.seq_obu.len());
@@ -690,6 +705,12 @@ impl Encoder {
     #[doc(hidden)]
     pub fn last_loop_filter_level(&self) -> Option<u32> {
         self.refr.as_ref().map(|r| r.lf_level)
+    }
+
+    /// Luma samples coded as static zero-motion skip blocks (source unchanged since the previous
+    /// frame) over all frames encoded so far.
+    pub fn static_skipped_samples(&self) -> u64 {
+        self.static_samples
     }
 
     /// The reconstruction of the last encoded frame (visible area, planes Y, U, V), equal to
