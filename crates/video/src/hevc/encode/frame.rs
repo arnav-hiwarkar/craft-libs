@@ -47,6 +47,8 @@ struct CuDec {
     y: u32,
     log2: u32,
     mode: CuMode,
+    /// Coded as a zero-motion skip because its source equals the reference picture's source.
+    reused: bool,
 }
 
 /// One coded transform block of the current CU.
@@ -135,6 +137,8 @@ pub struct FrameCoder<'a> {
     src: &'a [Vec<u16>; 3],
     pub rec: [Vec<u16>; 3],
     refp: Option<&'a [Vec<u16>; 3]>,
+    /// Source planes of the picture `refp` reconstructs; `None` turns static-block reuse off.
+    ref_src: Option<&'a [Vec<u16>; 3]>,
     me: Option<&'a MeRef>,
     blk: Vec<Blk>,
     tbs: Vec<Tb>,
@@ -157,7 +161,13 @@ fn morton(x: u32, y: u32) -> u32 {
 const COARSE_MODES: [u32; 11] = [0, 1, 2, 6, 10, 14, 18, 22, 26, 30, 34];
 
 impl<'a> FrameCoder<'a> {
-    pub fn new(config: FrameConfig, src: &'a [Vec<u16>; 3], refp: Option<&'a [Vec<u16>; 3]>, me: Option<&'a MeRef>) -> Self {
+    pub fn new(
+        config: FrameConfig,
+        src: &'a [Vec<u16>; 3],
+        refp: Option<&'a [Vec<u16>; 3]>,
+        ref_src: Option<&'a [Vec<u16>; 3]>,
+        me: Option<&'a MeRef>,
+    ) -> Self {
         let FrameConfig { bit_depth: bd, width: w, height: h, kind, slice_qp } = config;
         let off = 6 * (bd as i32 - 8);
         let qpi = slice_qp.clamp(-off, 57);
@@ -183,6 +193,7 @@ impl<'a> FrameCoder<'a> {
             src,
             rec: [vec![0; w * h], vec![0; w * h / 4], vec![0; w * h / 4]],
             refp,
+            ref_src,
             me,
             blk: vec![Blk::default(); (w / 4) * (h / 4)],
             tbs: Vec::with_capacity(16),
@@ -281,9 +292,11 @@ impl<'a> FrameCoder<'a> {
     // picture loop
 
     /// Code all CTUs of the picture into `enc` (one slice); the caller flushes the encoder.
-    pub fn encode(&mut self, enc: &mut CabacEncoder) {
+    /// Returns the luma samples of the CUs coded by static-block reuse.
+    pub fn encode(&mut self, enc: &mut CabacEncoder) -> u64 {
         let ctb = 1usize << LOG2_CTB;
         let total = self.wctb * self.hctb;
+        let mut reused = 0u64;
         for i in 0..total {
             let (x, y) = ((i % self.wctb) * ctb, (i / self.wctb) * ctb);
             let mut est = Estimator::new(enc.ctx);
@@ -294,7 +307,9 @@ impl<'a> FrameCoder<'a> {
             debug_assert_eq!(idx, decs.len());
             debug_assert_eq!(est.ctx, enc.ctx);
             enc.terminate((i + 1 == total) as u32); // end_of_slice_segment_flag
+            reused += decs.iter().filter(|d| d.reused).map(|d| 1u64 << (2 * d.log2)).sum::<u64>();
         }
+        reused
     }
 
     fn write_split<S: Sink>(&self, s: &mut S, x: usize, y: usize, depth: u32, split: bool) {
@@ -340,6 +355,40 @@ impl<'a> FrameCoder<'a> {
         dist as f64 + self.lambda * bits as f64 / BIT as f64
     }
 
+    /// The n x n CU at (x, y) has the same Y, Cb and Cr source samples as the picture the reference
+    /// reconstructs, so a zero-motion copy of the reference is what the encoder would have coded
+    /// for it last time.
+    fn source_unchanged(&self, x: usize, y: usize, n: usize) -> bool {
+        let Some(prev) = self.ref_src else { return false };
+        let same = |c: usize, x: usize, y: usize, n: usize, stride: usize| {
+            (y..y + n).all(|r| {
+                let o = r * stride + x;
+                self.src[c][o..o + n] == prev[c][o..o + n]
+            })
+        };
+        same(0, x, y, n, self.w) && same(1, x / 2, y / 2, n / 2, self.cw) && same(2, x / 2, y / 2, n / 2, self.cw)
+    }
+
+    /// Codes an unchanged CU as a skip with a zero-motion merge candidate, without mode or split
+    /// search. Returns `None` (nothing coded) when no merge candidate has zero motion.
+    fn reuse_reference(&mut self, x: usize, y: usize, log2: u32, depth: u32, est: &mut Estimator, decs: &mut Vec<CuDec>) -> Option<f64> {
+        let n = 1usize << log2;
+        // Every candidate refers to the one reference picture, so MV (0, 0) copies it exactly.
+        let idx = self.merge_list(x, y, n).iter().position(|mv| *mv == [0, 0])?;
+        let base = est.bits;
+        let mut e = est.clone();
+        if log2 > LOG2_MIN_CB {
+            self.write_split(&mut e, x, y, depth, false);
+        }
+        let mode = CuMode::Skip { idx: idx as u8 };
+        let (eff, dist) = self.encode_cu(&mut e, x, y, log2, depth, mode);
+        debug_assert_eq!(eff, mode);
+        let cost = self.cost(dist, e.bits - base);
+        *est = e;
+        decs.push(CuDec { x: x as u32, y: y as u32, log2, mode: eff, reused: true });
+        Some(cost)
+    }
+
     /// Rate-distortion decision for the quadtree node at (x, y); leaves the chosen reconstruction
     /// and block state in place, advances `est` and appends the decided CUs. Returns the RD cost.
     fn decide(&mut self, x: usize, y: usize, log2: u32, depth: u32, est: &mut Estimator, decs: &mut Vec<CuDec>) -> f64 {
@@ -351,6 +400,13 @@ impl<'a> FrameCoder<'a> {
         let can_split = log2 > LOG2_MIN_CB;
         let base = est.bits;
         let leaf_ok = inside && (self.kind == SliceKind::P || log2 <= LOG2_MAX_TB);
+        if self.kind == SliceKind::P
+            && inside
+            && self.source_unchanged(x, y, n)
+            && let Some(cost) = self.reuse_reference(x, y, log2, depth, est, decs)
+        {
+            return cost;
+        }
         let mut best: Option<(f64, Estimator, Snap, CuMode)> = None;
         if leaf_ok {
             let mut e0 = est.clone();
@@ -419,7 +475,7 @@ impl<'a> FrameCoder<'a> {
         let Some((cost, e, snap, mode)) = best else { return f64::INFINITY };
         self.restore(&snap);
         *est = e;
-        decs.push(CuDec { x: x as u32, y: y as u32, log2, mode });
+        decs.push(CuDec { x: x as u32, y: y as u32, log2, mode, reused: false });
         cost
     }
 
