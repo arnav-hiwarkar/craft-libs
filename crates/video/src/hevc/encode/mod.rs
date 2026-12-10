@@ -80,7 +80,7 @@ pub struct EncoderConfig {
     /// `general_level_idc` (30 × level, e.g. 93 = level 3.1); `None` picks the lowest level that fits.
     pub level_idc: Option<u8>,
     pub rate: RateControl,
-    /// Frames between IDR pictures (1 = all intra, 0 = only the first picture).
+    /// Frames between IDR pictures (1 = all intra, 0 = only the first picture and forced IDRs).
     pub keyint: u32,
     /// BT.709 limited range is signalled in the VUI unless this is set.
     pub full_range: bool,
@@ -131,8 +131,8 @@ pub struct Frame<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet {
     pub data: Vec<u8>,
-    /// Presentation timestamp: the `pts` given to [`Encoder::encode_at`], or from [`Encoder::encode`]
-    /// one more than the previous picture's (0 for the first picture).
+    /// Presentation timestamp supplied to [`Encoder::encode_at`] or [`Encoder::encode_at_with_key`].
+    /// [`Encoder::encode`] uses one more than the previous picture's (0 for the first picture).
     pub pts: i64,
     /// Decoding timestamp. Pictures are not reordered, so it is always `pts`.
     pub dts: i64,
@@ -227,7 +227,6 @@ pub struct Encoder {
     cfg: EncoderConfig,
     seq: SeqParams,
     sets: [Vec<u8>; 3],
-    frames: u64,
     /// POC of the previous picture (relative to the last IDR).
     poc: u32,
     /// `pts` of the previous picture.
@@ -294,7 +293,7 @@ impl Encoder {
         };
         let sets = [params::vps(&seq), params::sps(&seq), params::pps()];
         let rc = kbps.map(|k| RateCtl::new(k, &cfg));
-        Ok(Encoder { cfg, seq, sets, frames: 0, poc: 0, last_pts: None, reference: None, recon: None, rc, static_skipped: 0 })
+        Ok(Encoder { cfg, seq, sets, poc: 0, last_pts: None, reference: None, recon: None, rc, static_skipped: 0 })
     }
 
     pub fn config(&self) -> &EncoderConfig {
@@ -376,13 +375,22 @@ impl Encoder {
     /// must be greater than the previous picture's; an [`Error::InvalidFrame`] for one that is not
     /// leaves the encoder as it was.
     pub fn encode_at(&mut self, frame: &Frame, pts: i64) -> Result<Packet, Error> {
+        self.encode_at_with_key(frame, pts, false)
+    }
+
+    /// Encodes one picture with the same timestamp rules as [`Encoder::encode_at`].
+    /// When `force_key` is true, this picture is an IDR and restarts the
+    /// [`EncoderConfig::keyint`] cadence.
+    pub fn encode_at_with_key(&mut self, frame: &Frame, pts: i64, force_key: bool) -> Result<Packet, Error> {
         if let Some(last) = self.last_pts.filter(|&last| pts <= last) {
             return Err(Error::InvalidFrame(format!("pts {pts} is not after the previous picture's pts {last}")));
         }
         let src = self.pad_input(frame)?;
-        let keyint = self.cfg.keyint as u64;
-        let idr = self.reference.is_none() || (keyint > 0 && self.frames.is_multiple_of(keyint));
-        self.poc = if idr { 0 } else { self.poc + 1 };
+        let keyint = self.cfg.keyint;
+        // Only the low POC bits go into the slice header. The counter can wrap in an open-ended GOP.
+        let next_poc = self.poc.wrapping_add(1);
+        let idr = force_key || self.reference.is_none() || (keyint > 0 && next_poc == keyint);
+        self.poc = if idr { 0 } else { next_poc };
         let qp = match (&self.rc, self.cfg.rate) {
             (Some(rc), _) => rc.qp(idr),
             (None, RateControl::ConstantQp(q)) => q as i32,
@@ -440,7 +448,6 @@ impl Encoder {
         self.recon = Some([crop(&rec[0], w, ow, oh), crop(&rec[1], w / 2, ow / 2, oh / 2), crop(&rec[2], w / 2, ow / 2, oh / 2)]);
         self.reference = Some(RefPic { rec, src });
         self.static_skipped += static_skipped;
-        self.frames += 1;
         self.last_pts = Some(pts);
         Ok(Packet { data, pts, dts: pts, keyframe: idr })
     }
