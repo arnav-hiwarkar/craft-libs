@@ -191,7 +191,7 @@ impl Registry {
                 }
             }
         }
-        Err(first_error.unwrap_or_else(|| EncodeError::NoEngine { codec: request.codec, declined }))
+        Err(first_error.unwrap_or(EncodeError::NoEngine { codec: request.codec, declined }))
     }
 
     /// Opens the first audio engine registered for the request's codec.
