@@ -1,16 +1,24 @@
 use crate::gpu::{GpuScopes, Sampling, ScopeSettings, ScopeTexture, SignalTexture};
 use crate::{self as sc, Matrix, ParadeType, Params, ScopeKind, Signal, WaveformType};
 
+/// Whether a missing adapter fails the test instead of skipping it: `CRAFT_GPU_REQUIRED=1`, which
+/// the Linux gate sets, so a runner that lost its Vulkan driver cannot pass by skipping.
+fn gpu_required() -> bool {
+    std::env::var_os("CRAFT_GPU_REQUIRED").is_some_and(|v| v == "1")
+}
+
 /// A device on the default native adapter, or None (the test is then skipped) without one.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        assert!(!gpu_required(), "no graphics adapter, and CRAFT_GPU_REQUIRED=1");
         eprintln!("no graphics adapter: the GPU scope test is skipped");
         return None;
     };
     match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())) {
         Ok(d) => Some(d),
         Err(e) => {
+            assert!(!gpu_required(), "the graphics adapter did not open ({e}), and CRAFT_GPU_REQUIRED=1");
             eprintln!("the graphics adapter did not open ({e}): the GPU scope test is skipped");
             None
         }
