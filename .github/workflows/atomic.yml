@@ -3,7 +3,7 @@ name: Atomic file writes
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ['crates/atomic/**', 'crates/settings/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/atomic.yml']
   pull_request:
     paths: ['crates/atomic/**', 'crates/settings/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/atomic.yml']
@@ -20,6 +20,7 @@ concurrency:
 # fmt, clippy and the tests run in the Workspace gate on every OS; this runs what it does not.
 jobs:
   atomic:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Atomic inherited Linux ACLs
     timeout-minutes: 15
     runs-on: ubuntu-latest
@@ -29,6 +30,8 @@ jobs:
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
@@ -38,12 +41,20 @@ jobs:
         run: cargo test -p craft-atomic --locked -- --ignored --nocapture
 
   wasm:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Atomic WASM
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
         with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
       - run: cargo check -p craft-atomic --target wasm32-unknown-unknown
 
