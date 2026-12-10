@@ -3,11 +3,12 @@
 set -euo pipefail
 
 selector=${0##*/}
-if [[ "$selector" =~ ^(native|rav1e)-(2|10)(-control)?\.sh$ ]]; then
+if [[ "$selector" =~ ^(native|rav1e)-(2|10)(-control|-seed)?\.sh$ ]]; then
     backend=${BASH_REMATCH[1]}
     export RAYON_NUM_THREADS=${BASH_REMATCH[2]}
     frames=150
-    [[ -z "${BASH_REMATCH[3]}" ]] || frames=12
+    mode=${BASH_REMATCH[3]}
+    [[ "$mode" != -control ]] || frames=12
 else
     echo "Use a named encoder bench adapter" >&2
     exit 2
@@ -39,6 +40,9 @@ case "$1" in
             -p craft-video --features "$feature,threads" --example "$example"
         ;;
     sample)
+        if [[ "$mode" == -seed && "$BENCH_CHECKOUT" == "$HEAD_DIR" ]]; then
+            export CRAFT_VP9_BENCH_CPU_SEED=1
+        fi
         args=("$BENCH_SHARED/input.yuv" 1920 1080 "$frames" "$BENCH_OUTPUT_DIR/$output")
         [[ "$BENCH_FORMAT" != av1 ]] || args+=("$backend")
         exec "$BENCH_BUILD_DIR/release/examples/$example" "${args[@]}"

@@ -12,7 +12,7 @@ pub struct Input {
     pub height: u16,
     pub count: u32,
     pub output: PathBuf,
-    source: BufReader<File>,
+    pub(super) source: BufReader<File>,
     frame: Vec<u8>,
 }
 

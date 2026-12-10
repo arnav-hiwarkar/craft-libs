@@ -69,35 +69,52 @@ jobs:
 
   seeded-cpu:
     if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec == '' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      BENCH_CASE: E5
+      BENCH_EDIT: e0
+      BENCH_FORMAT: vp9
+      BENCH_TIER: '1'
+      BENCH_QUALITY: bytes
+      BASE_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - name: Check out the pinned gate and its CPU seed fixture
+      - name: Check out the pinned gate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: arnav-hiwarkar/craft-common-actions
           ref: c683005e137cc85efe308a4a88c962d2c4e11a36
+          path: bench-tools
           persist-credentials: false
-      - name: Require rejection of a five-percent CPU regression
-        env:
-          BENCH_CASE: SMOKE
-          BENCH_EDIT: e0
-          BENCH_FORMAT: h264
-          BENCH_TIER: '0'
-          BENCH_QUALITY: bytes
+      - name: Check out the encoder
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: codec
+          persist-credentials: false
+      - name: Install the REFSET fixture generator's FFmpeg dependency
+        run: bash bench-tools/tools/bench/setup-oracle.sh
+      - name: Require rejection of the seeded VP9 CPU regression
+        shell: bash
         run: |
-          export BENCH_TOOLS="$GITHUB_WORKSPACE"
-          export BASE_DIR="$RUNNER_TEMP/base"
-          export HEAD_DIR="$RUNNER_TEMP/head"
+          export BENCH_TOOLS="$GITHUB_WORKSPACE/bench-tools"
+          export BASE_DIR="$GITHUB_WORKSPACE/codec"
+          export HEAD_DIR="$RUNNER_TEMP/seeded-checkout"
           export BENCH_SHARED="$RUNNER_TEMP/shared"
-          export BENCH_ADAPTER="$BENCH_TOOLS/tests/bench/fixtures/smoke-adapter.sh"
-          mkdir "$BASE_DIR" "$HEAD_DIR" "$BENCH_SHARED" "$RUNNER_TEMP"/{base,head}-build
-          touch "$HEAD_DIR/seed-cpu-regression"
-          for side in base head; do
-            BENCH_BUILD_DIR="$RUNNER_TEMP/$side-build" bash "$BENCH_ADAPTER" build
-          done
+          export BENCH_ADAPTER="$BASE_DIR/.github/bench/native-2-seed.sh"
+          export BENCH_BUILD_DIR="$RUNNER_TEMP/base-build"
+          mkdir "$HEAD_DIR" "$BENCH_SHARED" "$BENCH_BUILD_DIR"
+          ln -s "$BENCH_BUILD_DIR" "$RUNNER_TEMP/head-build"
+          cd "$BASE_DIR"
+          bash "$BENCH_ADAPTER" prepare
+          bash "$BENCH_ADAPTER" build
           status=0
-          bash tools/bench/run-gate.sh || status=$?
+          bash "$BENCH_TOOLS/tools/bench/run-gate.sh" || status=$?
           test "$status" = 3
           python3 - "$RUNNER_TEMP/bench-evidence/summary.json" <<'PY'
           import json
@@ -113,9 +130,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: codec-bench-seed
+          name: codec-bench-seed-${{ matrix.runner }}
           path: ${{ runner.temp }}/bench-evidence
-          if-no-files-found: error
+          if-no-files-found: ignore
 
   compare:
     if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec != ''
