@@ -241,9 +241,10 @@ jobs:
       command: *command
 
   # Each main (fork: xc/base) run's Linux leg saves a rolling cache entry of its own
-  # (`cache-workspace-crates`), and every run restores only the newest. This deletes the older ones as soon as the Linux leg is
-  # done, instead of leaving them to the 10 GB budget's eviction, which would evict other entries
-  # too. The only job with `actions: write`; it checks out and runs nothing from the repository.
+  # (`cache-workspace-crates`), and every run restores only the newest. This deletes the older
+  # ones as soon as the Linux leg is done, instead of leaving them to the 10 GB budget's eviction,
+  # which would evict other entries too. The only job with `actions: write`; it checks out and
+  # runs nothing from the repository.
   cache-prune:
     name: cache prune
     needs: native
