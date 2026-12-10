@@ -92,14 +92,10 @@ fn is_directional(mode: usize) -> bool {
 }
 
 impl<'a> TileWriter<'a> {
-    /// `init`: the CDFs saved by the primary reference frame (load_cdfs), or None for the
-    /// defaults (init_non_coeff_cdfs / init_coeff_cdfs).
-    pub fn new(frame: &'a FrameGeom, intra_only: bool, qidx: u8, init: Option<&Cdfs>) -> Self {
-        Self::with_tile(frame, frame, [0, 0], intra_only, qidx, init)
-    }
-
-    /// Starts a tile from the frame's initial CDFs. The MI origin is [row, col] on
-    /// the superblock grid. Superblocks and loop filter metadata use local coordinates.
+    /// Starts a tile from the frame's initial CDFs: `init`, the CDFs saved by the primary
+    /// reference frame (load_cdfs), or None for the defaults (init_non_coeff_cdfs /
+    /// init_coeff_cdfs). `local` is the tile's geometry and `origin_mi` its [row, col] on the
+    /// superblock grid; superblocks and loop filter metadata use tile-local coordinates.
     pub fn with_tile(frame: &'a FrameGeom, local: &'a FrameGeom, origin_mi: [usize; 2], intra_only: bool, qidx: u8, init: Option<&Cdfs>) -> Self {
         let n = local.mi_cols * local.mi_rows;
         TileWriter {
