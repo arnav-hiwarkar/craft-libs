@@ -61,7 +61,9 @@ fn assert_decodes_to_reconstruction(packets: &[Vec<u8>], recs: &[[Vec<u16>; 3]])
     let mut dec = Decoder::with_threads(1);
     let mut pics = Vec::new();
     for p in packets {
-        pics.extend(dec.decode(p).unwrap());
+        // a temporal delimiter starts each temporal unit, as in a raw OBU stream
+        let tu: Vec<u8> = [0x12, 0x00].iter().chain(p).copied().collect();
+        pics.extend(dec.decode(&tu).unwrap());
     }
     pics.extend(dec.flush_result().unwrap());
     assert_eq!(pics.len(), recs.len());
