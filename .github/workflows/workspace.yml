@@ -2,7 +2,7 @@ name: Workspace
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -20,8 +20,8 @@ concurrency:
   # newest push's run still tests everything before it. Every other run (a release tag, a manual
   # run, the scheduled run) gets a group of its own and is neither cancelled nor replaced while
   # queued: a release run always finishes, and the scheduled run saves the caches.
-  group: workspace-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  group: workspace-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'push' && github.ref == 'refs/heads/xc/base') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'push' && github.ref == 'refs/heads/xc/base' }}
 
 jobs:
   # Whether this run needs the macOS and Windows legs, and which tests every leg runs
@@ -34,6 +34,7 @@ jobs:
   # than documentation runs every test; documentation alone runs none. The full-ci label runs
   # everything from the next push or manual run; every other event runs everything.
   platforms:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: select platforms
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -114,10 +115,14 @@ jobs:
   native:
     name: Workspace
     needs: platforms
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
+    # Fork only: the fork's gate.yml, which has `cache-save-ref`.
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
     with:
       os: '["ubuntu-latest"]'
       cache-workspace-crates: true
+      # Fork only: pushes to the fork trunk save the rolling entry.
+      cache-save-ref: xc/base
       cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
       lint-cache: false
@@ -132,7 +137,10 @@ jobs:
       tools: &tools cargo-nextest@0.9.150
       packages: mesa-vulkan-drivers libvulkan1
       craft-fonts-ref: &craft-fonts b076417b5880bd4154bd22f00695b1d28c6bea83
-      linux-env: WGPU_BACKEND=vulkan
+      # Fork only: GPU tests fail instead of skipping when no adapter is found (CRAFT_GPU_REQUIRED).
+      linux-env: |
+        WGPU_BACKEND=vulkan
+        CRAFT_GPU_REQUIRED=1
       # Test binaries without debug info or symbols: about a third of the size, and a panic still
       # names its file and line.
       dev-strip: true
@@ -140,6 +148,9 @@ jobs:
       # sweep 1/8 (craft-testkit's CRAFT_HOSTILE_DIVISOR), every proptest without its own case
       # count 64 cases instead of 256. nightly.yml runs them all in full.
       # CRAFT_TESTS and CRAFT_TEST_FILTER are the `platforms` job's test selection.
+      # Pull requests retry a failing test once (NEXTEST_RETRIES; scripts/ci-workspace-tests.sh
+      # names `--profile ci`, so no profile can carry the retry); the `flaky-report` job records
+      # every test that passed only on its retry. Pushes, scheduled and manual runs keep no retries.
       env: &env |
         CRAFT_PRINT_REQUIRE_QUEUE=0
         CRAFT_HOSTILE_DIVISOR=8
@@ -147,6 +158,7 @@ jobs:
         CRAFT_TESTS=${{ needs.platforms.outputs.tests }}
         CRAFT_TEST_FILTER=${{ needs.platforms.outputs.filter }}
         CRAFT_IMAGE_CODECS=${{ needs.platforms.outputs.codecs }}
+        ${{ github.event_name == 'pull_request' && 'NEXTEST_RETRIES=1' || '' }}
       setup-command: &setup bash scripts/ci-test-inputs.sh
       # The PhotoCraft corpora, keyed on the script that pins them: a hit skips the PhotoCraft
       # checkout and its xtask build (1:51 on Windows).
@@ -160,6 +172,8 @@ jobs:
         if [ "$RUNNER_OS" = Linux ]; then
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-workspace-tests.py
+          python3 scripts/check-test-binaries.py
+          python3 -I scripts/test-check-test-binaries.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -183,6 +197,13 @@ jobs:
       after-archive-command: bash scripts/ci-workspace-tests.sh doctest
       shard-command: bash scripts/ci-workspace-tests.sh shard
       command: &command bash scripts/ci-workspace-tests.sh run
+      # The unsharded test leg's JUnit (.config/nextest.toml `[profile.ci.junit]`), uploaded only
+      # when the leg passes (gate.yml); the fallback file keeps a leg that selects no tests from
+      # failing on an empty upload. One name per attempt, so a re-run does not collide.
+      artifact-name: ${{ github.event_name == 'pull_request' && format('nextest-junit-{0}', github.run_attempt) || '' }}
+      artifact-path: |
+        target/nextest/ci/junit.xml
+        .config/nextest.toml
 
   # The macOS and Windows legs, with the Linux leg's inputs. They take 1.5-2 hours against the Linux
   # leg's 15-40 minutes, so a pull request does not wait for them: they run after the merge, on
@@ -191,8 +212,12 @@ jobs:
   native-platforms:
     name: Workspace
     needs: platforms
-    if: needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    # No XC_QUICK guard of its own: it needs `platforms`, which has one, so it skips with it.
+    # Fork only: a push to xc/base runs no macOS or Windows leg (1.5-2 hours each on the account's
+    # shared runners); a pull request with the full-ci label still runs them.
+    if: needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/xc/base') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    # Fork only: the fork's gate.yml, which has `cache-save-ref`.
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
     with:
       os: '["windows-latest","macos-latest"]'
       lint-cache: false
@@ -216,14 +241,16 @@ jobs:
       lint-command: *lint
       command: *command
 
-  # Each main run's Linux leg saves a rolling cache entry of its own (`cache-workspace-crates`), and
-  # every run restores only the newest. This deletes the older ones as soon as the Linux leg is
-  # done, instead of leaving them to the 10 GB budget's eviction, which would evict other entries
-  # too. The only job with `actions: write`; it checks out and runs nothing from the repository.
+  # Each main (fork: xc/base) run's Linux leg saves a rolling cache entry of its own
+  # (`cache-workspace-crates`), and every run restores only the newest. This deletes the older
+  # ones as soon as the Linux leg is done, instead of leaving them to the 10 GB budget's eviction,
+  # which would evict other entries too. The only job with `actions: write`; it checks out and
+  # runs nothing from the repository.
   cache-prune:
     name: cache prune
     needs: native
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    # Fork only: also on pushes to the fork trunk, whose runs save (`cache-save-ref`).
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (!cancelled() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xc/base')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -232,7 +259,13 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
         with:
-          egress-policy: audit
+          # The GitHub API, and the Ubuntu runner image's own traffic.
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            *.amazontrust.com:80
+            esm.ubuntu.com:443
+            motd.ubuntu.com:443
       - name: Delete all but the newest rolling entry of each job and runner
         env:
           GH_TOKEN: ${{ github.token }}
@@ -240,7 +273,7 @@ jobs:
         run: |
           set -euo pipefail
           # `<version>-rust-<profile>-<job>-crates-<os>-<arch>-<run>-<attempt>-...`, newest first.
-          gh cache list --repo "$REPO" --ref refs/heads/main --limit 100 --sort created_at --order desc --json id,key \
+          gh cache list --repo "$REPO" --ref "$GITHUB_REF" --limit 100 --sort created_at --order desc --json id,key \
             --jq '.[] | "\(.id) \(.key)"' > "$RUNNER_TEMP/caches"
           declare -A kept
           while read -r id key; do
@@ -256,12 +289,15 @@ jobs:
           done < "$RUNNER_TEMP/caches"
 
   msrv:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Rust 1.95
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    # Fork only: the fork's gate.yml, which has `cache-save-ref`.
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
     with:
       # Its own dependency-cache entry: the calls in this file share one job id, so without a name
       # they would write the same key.
       cache-name: msrv
+      cache-save-ref: xc/base  # Fork only: pushes to the fork trunk save.
       os: '["ubuntu-latest"]'
       toolchain: 1.95.0
       targets: ""
@@ -273,10 +309,13 @@ jobs:
       command: cargo check --workspace --lib --all-features --locked
 
   wasm:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: UI and settings WASM
-    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    # Fork only: the fork's gate.yml, which has `cache-save-ref`.
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
     with:
       cache-name: wasm
+      cache-save-ref: xc/base  # Fork only: pushes to the fork trunk save.
       os: '["ubuntu-latest"]'
       targets: wasm32-unknown-unknown
       tools: ""
@@ -284,3 +323,137 @@ jobs:
       require-craft-fonts: false
       timeout-minutes: 15
       command: cargo check -p craft-ui -p craft-settings --all-features --locked --target wasm32-unknown-unknown
+
+  # The one check to read: green only when every gate job of this workflow passed, or skipped on
+  # purpose (native-platforms runs only where macOS and Windows are selected; a Markdown-only
+  # change skips the test legs inside gate.yml and the call still reports success). A failed leg,
+  # or a gate job skipped because the platforms job failed, reads red. It does not run when the run
+  # or a gate job was cancelled (a newer push superseded it), so that run ends `cancelled`, not red.
+  # Fork only: no merge train here, so the merge-train part of EC #4537 has no counterpart.
+  required:
+    name: required
+    needs: [platforms, native, native-platforms, msrv, wasm]
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (!cancelled() && !contains(needs.*.result, 'cancelled')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          # The job only reads the gate's results, so it allows no endpoints beyond the Ubuntu
+          # runner image's own traffic.
+          egress-policy: block
+          allowed-endpoints: >
+            *.amazontrust.com:80
+            esm.ubuntu.com:443
+            motd.ubuntu.com:443
+      - name: Every gate job passed
+        env:
+          PLATFORMS: ${{ needs.platforms.result }}
+          NATIVE: ${{ needs.native.result }}
+          NATIVE_PLATFORMS: ${{ needs.native-platforms.result }}
+          MSRV: ${{ needs.msrv.result }}
+          WASM: ${{ needs.wasm.result }}
+        run: |
+          failed=0
+          for job in PLATFORMS NATIVE NATIVE_PLATFORMS MSRV WASM; do
+            result=${!job}
+            echo "$job: $result"
+            if [ "$result" = success ] || { [ "$job" = NATIVE_PLATFORMS ] && [ "$result" = skipped ]; }; then
+              continue
+            fi
+            echo "::error::$job's result is '$result', not 'success'"
+            failed=1
+          done
+          exit "$failed"
+
+  # Records the tests that passed only on a retry: nextest's one retry on pull requests (`FLAKY`
+  # in the gate logs and `flakyFailure` in the JUnit), and, on a re-run attempt, the tests of a gate
+  # leg that failed before and passes now. It writes the step summary only and never fails.
+  # Fork only: issues are off on the fork, so it opens none (EC's flaky-report also files one issue
+  # per test).
+  flaky-report:
+    name: flaky report
+    needs: [native, native-platforms]
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (!cancelled() && (github.event_name == 'pull_request' || github.run_attempt != '1')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.run_id }}
+      ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - name: Harden runner
+        continue-on-error: true
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
+      - name: Download the JUnit
+        continue-on-error: true
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: nextest-junit-${{ github.run_attempt }}-*
+          path: junit
+
+      - name: Find the tests that passed on a retry
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          api="repos/$GH_REPO/actions"
+          # The `<binary>\t<test>` of nextest's status lines `<STATUS> [ 1.2s] (3/9) <binary> <test>` whose
+          # status matches $1, read from a job log without its timestamps and colours.
+          tests() {
+            perl -ne 'BEGIN { $re = shift } s/^\d{4}-\d\d-\d\dT[\d:.]+Z //; s/\e\[[\d;]*m//g;
+              print "$+{bin}\t$+{test}\n" if /^ *(?:$re) \[ *[\d.]+s\] (?:\([^)]*\) )?(?<bin>\S+) (?<test>\S+)/' "$1" | sort -u
+          }
+          # A job's log. Through curl: `gh api` refuses output with terminal escape sequences (nextest's colours).
+          joblog() { curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/$api/jobs/$1/logs"; }
+          # The Workspace gate's test legs: `Workspace / gate (<os>)` and `Workspace / test <k>/<N> (<os>)`.
+          legs='.jobs[] | select(.name | test("^Workspace / (gate|test [0-9]+/[0-9]+) \\("))'
+          # Records, tab-separated: binary, test, leg, how.
+          : > flaky.tsv
+          gh api "$api/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --paginate --jq "$legs"' | select(.conclusion == "success" or .conclusion == "failure") | [.id, .name, .conclusion] | @tsv' > jobs.tsv
+          while IFS=$'\t' read -r id name _; do
+            joblog "$id" > log.txt || { echo "::warning::no log for $name"; continue; }
+            tests 'FLAKY \d+/\d+' < log.txt | awk -v leg="$name" -F'\t' '{ print $1 "\t" $2 "\t" leg "\tnextest retry" }' >> flaky.tsv
+          done < jobs.tsv
+          # No JUnit directory (sharded legs upload none, gate.yml): the log scan above is the record.
+          [ -d junit ] && find junit -name junit.xml -print0 | xargs -0 -r python3 -I -c '
+          import sys, xml.etree.ElementTree as ET
+          for f in sys.argv[1:]:
+              for tc in ET.parse(f).iter("testcase"):
+                  if tc.find("flakyFailure") is not None:
+                      print("\t".join([tc.get("classname", ""), tc.get("name", ""), "JUnit", "nextest retry"]))
+          ' >> flaky.tsv
+          # A re-run attempt: gate legs that failed in the previous attempt and passed in this one.
+          if [ "$ATTEMPT" -gt 1 ]; then
+            gh api "$api/runs/$RUN_ID/attempts/$((ATTEMPT - 1))/jobs" --paginate --jq "$legs"' | select(.conclusion == "failure") | [.id, .name] | @tsv' > failed.tsv
+            while IFS=$'\t' read -r id name; do
+              awk -F'\t' -v n="$name" '$2 == n && $3 == "success" { found = 1 } END { exit !found }' jobs.tsv || continue
+              joblog "$id" > log.txt || { echo "::warning::no log for $name (attempt $((ATTEMPT - 1)))"; continue; }
+              # Failed there, minus the tests nextest's own retry passed.
+              tests 'FLAKY \d+/\d+' < log.txt > passed.tsv
+              tests '(?:TRY \d+ )?(?:FAIL|TIMEOUT|SIG[A-Z]+|ABORT)' < log.txt | grep -vxF -f passed.tsv > failed-tests.tsv || true
+              if [ -s failed-tests.tsv ]; then
+                awk -v leg="$name" -v a="$ATTEMPT" -F'\t' '{ print $1 "\t" $2 "\t" leg "\tjob re-run (attempt " a ")" }' failed-tests.tsv >> flaky.tsv
+              else
+                printf -- '-\t%s\t%s\tjob re-run (attempt %s), no test named in the log\n' "$name" "$name" "$ATTEMPT" >> flaky.tsv
+              fi
+            done < failed.tsv
+          fi
+          sort -u -t$'\t' -k1,2 flaky.tsv -o flaky.tsv
+          {
+            echo "### Tests that passed on a retry"
+            if [ -s flaky.tsv ]; then
+              echo "| Binary | Test | Leg | How |"
+              echo "|---|---|---|---|"
+              awk -F'\t' -v t='`' '{ printf "| %s%s%s | %s%s%s | %s | %s |\n", t, $1, t, t, $2, t, $3, $4 }' flaky.tsv
+            else
+              echo "None."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat flaky.tsv

@@ -3,7 +3,7 @@ name: Colour management
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ['crates/cms/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/cms.yml']
   pull_request:
     paths: ['crates/cms/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/cms.yml']
@@ -20,11 +20,20 @@ concurrency:
 # clippy and the debug tests run in the Workspace gate; this runs the release build of the tests.
 jobs:
   cms:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
+        with:
+          egress-policy: audit
       - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
       # Release: the FOGRA39 fit and ink-limit tests take about 35 s in debug and 4 s here. Tests that need
       # installed system profiles print "skipped:" when none are present.
       - run: cargo test -p craft-cms --all-features --release --locked -- --nocapture

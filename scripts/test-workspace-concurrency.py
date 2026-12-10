@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check the Workspace workflow's cancellation policy: pull requests and pushes to main cancel
+"""Check the Workspace workflow's cancellation policy: pull requests and pushes to main (and, on the
+fork, to xc/base) cancel
 the run they supersede; release tags, manual runs and scheduled runs are never cancelled.
 
 The policy is the top-level `concurrency` block of .github/workflows/workspace.yml. This script
@@ -32,6 +33,8 @@ PULL_REQUEST, PUSH, DISPATCH, SCHEDULE = "pull_request", "push", "workflow_dispa
 SUPERSEDED = (
     "github.event_name == 'pull_request'"
     " || github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    # Fork only: xc/base, the fork's trunk, is grouped like main.
+    " || github.event_name == 'push' && github.ref == 'refs/heads/xc/base'"
 )
 GROUP_SHAPE = re.compile(
     r"(?P<prefix>[A-Za-z0-9._-]+)-\$\{\{\s*\(\s*(?P<condition>[^()]+?)\s*\)\s*"
@@ -46,7 +49,7 @@ def normal(expression):
 
 def superseded(event_name, ref):
     """SUPERSEDED, evaluated."""
-    return event_name == PULL_REQUEST or (event_name == PUSH and ref == "refs/heads/main")
+    return event_name == PULL_REQUEST or (event_name == PUSH and ref in ("refs/heads/main", XC_BASE))
 
 
 def read_concurrency(text):
@@ -85,10 +88,11 @@ def other_run(event_name, ref, run_id):
     return (event_name, ref, run_id)
 
 
-MAIN, TAG = ("refs/heads/main", "refs/tags/v1.2.3")
+MAIN, TAG, XC_BASE = ("refs/heads/main", "refs/tags/v1.2.3", "refs/heads/xc/base")
 SAME_GROUP = [
     ("a newer commit on the same pull request", pull_request(1316, 43599251877), pull_request(1316, 43600899878)),
     ("two pushes to main", other_run(PUSH, MAIN, 3), other_run(PUSH, MAIN, 4)),
+    ("two pushes to xc/base", other_run(PUSH, XC_BASE, 20), other_run(PUSH, XC_BASE, 21)),
 ]
 DIFFERENT_GROUPS = [
     ("two pull requests", pull_request(1316, 1), pull_request(1317, 1)),
@@ -100,12 +104,16 @@ DIFFERENT_GROUPS = [
     ("a main push and a manual run of main", other_run(PUSH, MAIN, 18), other_run(DISPATCH, MAIN, 18)),
     ("a main push and a pull request", other_run(PUSH, MAIN, 9), pull_request(1316, 9)),
     ("a release tag and a pull request", other_run(PUSH, TAG, 10), pull_request(1316, 10)),
+    ("a main push and an xc/base push", other_run(PUSH, MAIN, 22), other_run(PUSH, XC_BASE, 22)),
+    ("two manual runs of xc/base", other_run(DISPATCH, XC_BASE, 23), other_run(DISPATCH, XC_BASE, 24)),
 ]
 CANCELLATION = [
     ("a push supersedes the previous run of its pull request", pull_request(1316, 11), True),
     ("a push to main supersedes the previous main run", other_run(PUSH, MAIN, 12), True),
     ("a release tag run is never cancelled", other_run(PUSH, TAG, 13), False),
     ("a manual run is never cancelled", other_run(DISPATCH, MAIN, 14), False),
+    ("a push to xc/base supersedes the previous xc/base run", other_run(PUSH, XC_BASE, 25), True),
+    ("a manual run of xc/base is never cancelled", other_run(DISPATCH, XC_BASE, 26), False),
     ("the scheduled run that saves the caches is never cancelled", other_run(SCHEDULE, MAIN, 19), False),
 ]
 

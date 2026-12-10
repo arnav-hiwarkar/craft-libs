@@ -2,7 +2,7 @@ name: Shared web host
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ["crates/web-host/**", "Cargo.toml", "Cargo.lock", ".github/workflows/web-host.yml"]
   pull_request:
     paths: ["crates/web-host/**", "Cargo.toml", "Cargo.lock", ".github/workflows/web-host.yml"]
@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   check:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 20
     # fmt, native clippy and the native tests run in the Workspace gate.
     name: Web host WASM lint and tests
