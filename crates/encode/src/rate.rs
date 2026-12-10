@@ -18,6 +18,8 @@ pub enum RateMode {
     Vbr { target_kbps: u32, max_kbps: u32 },
     /// Constant bitrate in kbit/s.
     Cbr { kbps: u32 },
+    /// Average bitrate in kbit/s with no peak cap.
+    Abr { kbps: u32 },
     /// Average bitrate from a first analysis pass, in kbit/s.
     TwoPass { target_kbps: u32 },
     /// Constant quality limited by a peak bitrate in kbit/s.
@@ -33,6 +35,7 @@ pub enum RateKind {
     Intra,
     Vbr,
     Cbr,
+    Abr,
     TwoPass,
     CqCapped,
 }
@@ -54,6 +57,7 @@ impl RateMode {
             RateMode::Intra => RateKind::Intra,
             RateMode::Vbr { .. } => RateKind::Vbr,
             RateMode::Cbr { .. } => RateKind::Cbr,
+            RateMode::Abr { .. } => RateKind::Abr,
             RateMode::TwoPass { .. } => RateKind::TwoPass,
             RateMode::CqCapped { .. } => RateKind::CqCapped,
         }

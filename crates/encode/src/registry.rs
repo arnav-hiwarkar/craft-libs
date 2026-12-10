@@ -129,6 +129,12 @@ pub struct Opened {
     pub resolved: Resolved,
 }
 
+impl std::fmt::Debug for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Opened").field("resolved", &self.resolved).finish_non_exhaustive()
+    }
+}
+
 /// The registered engines. The order of registration is the order of preference.
 #[derive(Clone, Default)]
 pub struct Registry {
