@@ -3,10 +3,8 @@
 //!
 //! Key frames and single-reference inter frames (LAST_FRAME = the previous frame), 64x64
 //! superblocks split down to 8x8 by rate-distortion decisions, intra modes DC / V / H / Paeth /
-//! smooth, full-sample motion search with the spec's motion vector prediction, DCT / ADST
-//! transforms up to 32x32, one tile per frame, in-loop filters off. See the crate README.
-//!
-//! Public API for AV1 video encoding pipelines.
+//! smooth, motion search with subpixel refinement, DCT / ADST transforms up to 32x32, one tile
+//! per frame, and deblocking on the reconstructed frames. See the crate README.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -202,7 +200,7 @@ impl RateState {
     fn update(&mut self, key: bool, first: bool, q_used: f64, bits: f64, target: f64) {
         let err = (bits / target).log2().clamp(-1.5, 1.5);
         if first && key {
-            // four passes ran: the key frame quantizer is known, the inter one follows from the offset
+            // The inter quantizer starts at the chosen key frame quantizer minus the offset.
             self.q = (q_used - self.key_off).clamp(1.0, 255.0);
         } else if key {
             self.key_off = q_used - self.q + RC_GAIN * self.slope * err;
@@ -535,8 +533,9 @@ impl Encoder {
                 tw.superblock(sbr * 16, sbc * 16, &node);
             }
         }
-        let lf_level = self.pick_filter_level(&dec.rec, &tw.lf_info(), src, qidx);
-        loop_filter(&mut dec.rec, &tw.lf_info(), [lf_level; 4], self.cfg.bit_depth as u32, false, 1);
+        let lf_info = tw.lf_info();
+        let lf_level = self.pick_filter_level(&dec.rec, &lf_info, src, qidx);
+        loop_filter(&mut dec.rec, &lf_info, [lf_level; 4], self.cfg.bit_depth as u32, false, 1);
         let (tile, cdfs) = tw.finish();
         let mut w = BitWriter::new();
         self.frame_header(&mut w, key, qidx, lf_level);
