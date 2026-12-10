@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   linux:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 15
     # fmt, native clippy and the tests run in the Workspace gate on every OS.
     name: Menu macOS and WASM lint

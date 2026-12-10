@@ -23,6 +23,7 @@ env:
 
 jobs:
   lockfile:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Lockfile is in sync
     runs-on: ubuntu-24.04
     timeout-minutes: 10

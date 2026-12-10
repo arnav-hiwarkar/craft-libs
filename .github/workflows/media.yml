@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   lint:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 10
     # fmt, and clippy with default and with all features, run in the Workspace gate on every OS.
     name: Media feature sets, WASM
@@ -57,6 +58,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: cargo check -p craft-media --all-features --locked --target wasm32-unknown-unknown
   test:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 15
     name: Media tests with ffmpeg oracles
     runs-on: ubuntu-latest

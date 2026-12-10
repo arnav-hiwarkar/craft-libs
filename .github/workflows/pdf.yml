@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   native:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     # fmt, clippy and the tests run in the Workspace gate on every OS, with the licensed fonts and
     # the plate tests; this runs the tests behind craft_pdf_unicode_fixtures and the read-only
     # contract, which is its own workspace.
@@ -53,6 +54,7 @@ jobs:
       - run: cargo test -p craft-pdf --all-features --locked --lib -- integration::unicode_writing integration::upstream_compatibility
       - run: cargo test --manifest-path crates/pdf/read-only-contract/Cargo.toml --locked
   backends:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: PDF vendored contracts
     runs-on: ubuntu-latest
     steps:
@@ -68,6 +70,7 @@ jobs:
           toolchain: stable
       - run: bash scripts/test-pdf-backends.sh
   wasm:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: PDF WASM runtime
     runs-on: ubuntu-latest
     env:

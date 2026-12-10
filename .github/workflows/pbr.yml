@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   features:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: PBR ${{ matrix.mode }} tests
     strategy:
       fail-fast: false

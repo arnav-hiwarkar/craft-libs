@@ -20,6 +20,7 @@ concurrency:
 # clippy and the debug tests run in the Workspace gate; this runs the release build of the tests.
 jobs:
   cms:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:

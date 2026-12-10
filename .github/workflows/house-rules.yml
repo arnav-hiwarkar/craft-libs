@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   house-rules:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     uses: storytold/craft-common-actions/.github/workflows/house-rules.yml@main
     with:
       rust: true

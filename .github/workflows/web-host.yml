@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   check:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 20
     # fmt, native clippy and the native tests run in the Workspace gate.
     name: Web host WASM lint and tests

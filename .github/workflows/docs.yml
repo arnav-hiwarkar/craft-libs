@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   docs:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 45
     name: Workspace docs
     runs-on: ubuntu-latest

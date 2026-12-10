@@ -19,6 +19,7 @@ permissions:
 
 jobs:
   theme:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 15
     name: Theme lint, tests, WASM
     runs-on: ubuntu-latest

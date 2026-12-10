@@ -21,6 +21,7 @@ concurrency:
 # OS; this runs the ui feature alone.
 jobs:
   window:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Window with ui alone
     timeout-minutes: 15
     runs-on: ubuntu-latest

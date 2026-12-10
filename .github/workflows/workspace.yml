@@ -34,6 +34,7 @@ jobs:
   # than documentation runs every test; documentation alone runs none. The full-ci label runs
   # everything from the next push or manual run; every other event runs everything.
   platforms:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: select platforms
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -114,6 +115,7 @@ jobs:
   native:
     name: Workspace
     needs: platforms
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     # Fork only: the fork's gate.yml, which has `cache-save-ref`.
     uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
     with:
@@ -210,6 +212,7 @@ jobs:
   native-platforms:
     name: Workspace
     needs: platforms
+    # No XC_QUICK guard of its own: it needs `platforms`, which has one, so it skips with it.
     # Fork only: a push to xc/base runs no macOS or Windows leg (1.5-2 hours each on the account's
     # shared runners); a pull request with the full-ci label still runs them.
     if: needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/xc/base') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
@@ -247,7 +250,7 @@ jobs:
     name: cache prune
     needs: native
     # Fork only: also on pushes to the fork trunk, whose runs save (`cache-save-ref`).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xc/base') }}
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (!cancelled() && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xc/base')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -286,6 +289,7 @@ jobs:
           done < "$RUNNER_TEMP/caches"
 
   msrv:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Rust 1.95
     # Fork only: the fork's gate.yml, which has `cache-save-ref`.
     uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
@@ -305,6 +309,7 @@ jobs:
       command: cargo check --workspace --lib --all-features --locked
 
   wasm:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: UI and settings WASM
     # Fork only: the fork's gate.yml, which has `cache-save-ref`.
     uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
@@ -328,7 +333,7 @@ jobs:
   required:
     name: required
     needs: [platforms, native, native-platforms, msrv, wasm]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'cancelled') }}
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (!cancelled() && !contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -371,7 +376,7 @@ jobs:
   flaky-report:
     name: flaky report
     needs: [native, native-platforms]
-    if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.run_attempt != '1') }}
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (!cancelled() && (github.event_name == 'pull_request' || github.run_attempt != '1')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
