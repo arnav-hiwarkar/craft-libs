@@ -1,0 +1,17 @@
+[package]
+name = "craft-svt-av1-sys"
+description = "Raw bindings to the vendored SVT-AV1 encoder (vendor/svt-av1), built with cmake."
+version.workspace = true
+edition.workspace = true
+license = "(MIT OR Apache-2.0) AND BSD-3-Clause-Clear"
+rust-version.workspace = true
+repository.workspace = true
+links = "SvtAv1Enc"
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[build-dependencies]
+cmake = "0.1"
+sha2 = "0.10"
