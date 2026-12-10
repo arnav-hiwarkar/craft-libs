@@ -46,6 +46,12 @@ the feature and supports 8- and 10-bit input.
   from neighbour / co-located / parent candidates, a whole-sample diamond search and half- then
   quarter-sample refinement (`allow_high_precision_mv` = 0); the normative 8-tap `EIGHTTAP`
   prediction for luma and chroma; skip blocks; per-block intra / inter choice.
+- **Static blocks** (`EncoderConfig::static_skip`, on by default): an inter frame compares its
+  source with the source of the reference, per 8x8 block in all planes. A block that is static
+  all through is coded as a zero-motion (`GLOBALMV`) skip block, a copy of the reference, with no
+  search; a change re-enables the full decision for its blocks. `Encoder::static_skipped_samples`
+  counts the luma samples coded this way. The loop filter still runs on their block edges (AV1
+  filters block edges of skip blocks too), so encoder and decoder stay identical.
 - **Residual**: one transform per plane and block (4x4 ... 32x32): for intra luma `DCT_DCT` or
   the mode's preferred `ADST` combination (rate-distortion choice over the two best modes), the
   mode-dependent type for intra chroma, `DCT_DCT` for inter blocks; dead-zone quantisation with the
