@@ -57,7 +57,9 @@ struct MvStack {
 }
 
 pub(crate) struct TileWriter<'a> {
-    g: &'a FrameGeom,
+    frame: &'a FrameGeom,
+    local: &'a FrameGeom,
+    origin_mi: [usize; 2],
     intra_only: bool,
     qidx: u8,
     sw: SymbolWriter,
@@ -92,10 +94,18 @@ fn is_directional(mode: usize) -> bool {
 impl<'a> TileWriter<'a> {
     /// `init`: the CDFs saved by the primary reference frame (load_cdfs), or None for the
     /// defaults (init_non_coeff_cdfs / init_coeff_cdfs).
-    pub fn new(g: &'a FrameGeom, intra_only: bool, qidx: u8, init: Option<&Cdfs>) -> Self {
-        let n = g.mi_cols * g.mi_rows;
+    pub fn new(frame: &'a FrameGeom, intra_only: bool, qidx: u8, init: Option<&Cdfs>) -> Self {
+        Self::with_tile(frame, frame, [0, 0], intra_only, qidx, init)
+    }
+
+    /// Starts a tile from the frame's initial CDFs. The MI origin is [row, col] on
+    /// the superblock grid. Superblocks and loop filter metadata use local coordinates.
+    pub fn with_tile(frame: &'a FrameGeom, local: &'a FrameGeom, origin_mi: [usize; 2], intra_only: bool, qidx: u8, init: Option<&Cdfs>) -> Self {
+        let n = local.mi_cols * local.mi_rows;
         TileWriter {
-            g,
+            frame,
+            local,
+            origin_mi,
             intra_only,
             qidx,
             sw: SymbolWriter::new(false),
@@ -109,7 +119,7 @@ impl<'a> TileWriter<'a> {
             },
             kf_y_mode: DEFAULT_INTRA_FRAME_Y_MODE_CDF,
             mi: Mi {
-                cols: g.mi_cols,
+                cols: local.mi_cols,
                 mi_size: vec![0; n],
                 y_mode: vec![0; n],
                 ref_frame: vec![[0, -1]; n],
@@ -119,11 +129,11 @@ impl<'a> TileWriter<'a> {
                 tx_type: vec![0; n],
                 written: vec![false; n],
             },
-            above_level: std::array::from_fn(|_| vec![0; g.mi_cols + 64]),
-            above_dc: std::array::from_fn(|_| vec![0; g.mi_cols + 64]),
-            left_level: std::array::from_fn(|_| vec![0; g.mi_rows + 64]),
-            left_dc: std::array::from_fn(|_| vec![0; g.mi_rows + 64]),
-            lf_tx: std::array::from_fn(|_| vec![0; (g.mi_cols + 32) * (g.mi_rows + 32)]),
+            above_level: std::array::from_fn(|_| vec![0; local.mi_cols + 64]),
+            above_dc: std::array::from_fn(|_| vec![0; local.mi_cols + 64]),
+            left_level: std::array::from_fn(|_| vec![0; local.mi_rows + 64]),
+            left_dc: std::array::from_fn(|_| vec![0; local.mi_rows + 64]),
+            lf_tx: std::array::from_fn(|_| vec![0; (local.mi_cols + 32) * (local.mi_rows + 32)]),
             quant: Vec::new(),
             r: 0,
             c: 0,
@@ -142,10 +152,10 @@ impl<'a> TileWriter<'a> {
     /// The mode info the loop filter needs.
     pub fn lf_info(&self) -> LfInfo<'_> {
         LfInfo {
-            mi_cols: self.g.mi_cols,
-            mi_rows: self.g.mi_rows,
-            width: self.g.width,
-            height: self.g.height,
+            mi_cols: self.local.mi_cols,
+            mi_rows: self.local.mi_rows,
+            width: self.local.width,
+            height: self.local.height,
             mi_size: &self.mi.mi_size,
             skip: &self.mi.skip,
             is_inter: &self.mi.is_inter,
@@ -166,7 +176,7 @@ impl<'a> TileWriter<'a> {
     }
 
     fn partition(&mut self, r: usize, c: usize, bsize: usize, node: &Node) {
-        let (mi_rows, mi_cols) = (self.g.mi_rows, self.g.mi_cols);
+        let (mi_rows, mi_cols) = (self.local.mi_rows, self.local.mi_cols);
         if r >= mi_rows || c >= mi_cols {
             return;
         }
@@ -235,6 +245,7 @@ impl<'a> TileWriter<'a> {
         self.avail_l = c > 0;
         let bsize = b.bsize;
         let n4 = NUM_4X4_BLOCKS_WIDE[bsize] as usize;
+        let log2 = (n4 * 4).trailing_zeros();
         // skip
         let mut ctx = 0;
         if self.avail_u {
@@ -243,9 +254,9 @@ impl<'a> TileWriter<'a> {
         if self.avail_l {
             ctx += self.mi.skip[self.mi.idx(r, c - 1)] as usize;
         }
+        self.sw.symbol(b.skip as usize, &mut self.cdf.skip[ctx]);
         let mut y_mode = b.y_mode;
         if self.intra_only {
-            self.sw.symbol(b.skip as usize, &mut self.cdf.skip[ctx]);
             let above = if self.avail_u { self.mi.y_mode[self.mi.idx(r - 1, c)] as usize } else { DC_PRED };
             let left = if self.avail_l { self.mi.y_mode[self.mi.idx(r, c - 1)] as usize } else { DC_PRED };
             let actx = INTRA_MODE_CONTEXT[above] as usize;
@@ -253,7 +264,6 @@ impl<'a> TileWriter<'a> {
             self.sw.symbol(b.y_mode, &mut self.kf_y_mode[actx][lctx]);
             self.intra_angle_and_uv(b);
         } else {
-            self.sw.symbol(b.skip as usize, &mut self.cdf.skip[ctx]);
             // is_inter
             let left = if self.avail_l { self.mi.ref_frame[self.mi.idx(r, c - 1)] } else { [INTRA_FRAME as i8, -1] };
             let above = if self.avail_u { self.mi.ref_frame[self.mi.idx(r - 1, c)] } else { [INTRA_FRAME as i8, -1] };
@@ -276,7 +286,7 @@ impl<'a> TileWriter<'a> {
             }
         }
         // mode info stored before the residual
-        let (rows, cols) = (n4.min(self.g.mi_rows - r), n4.min(self.g.mi_cols - c));
+        let (rows, cols) = (n4.min(self.local.mi_rows - r), n4.min(self.local.mi_cols - c));
         for y in 0..rows {
             for x in 0..cols {
                 let i = self.mi.idx(r + y, c + x);
@@ -302,7 +312,6 @@ impl<'a> TileWriter<'a> {
                 }
             }
         } else {
-            let log2 = (n4 * 4).trailing_zeros();
             debug_assert!(log2 <= 5, "64x64 blocks are coded as skip blocks");
             for plane in 0..3 {
                 let s = (plane > 0) as u32;
@@ -318,8 +327,7 @@ impl<'a> TileWriter<'a> {
             }
         }
         // LoopfilterTxSizes: one transform block per plane
-        let log2 = (n4 * 4).trailing_zeros();
-        let stride = self.g.mi_cols + 32;
+        let stride = self.local.mi_cols + 32;
         for plane in 0..3 {
             let s = (plane > 0) as usize;
             let tx = tx_size_for(log2 - s as u32) as u8;
@@ -592,7 +600,7 @@ impl<'a> TileWriter<'a> {
     fn set_tx_types(&mut self, x4: usize, y4: usize, tx_sz: usize, t: usize) {
         for i in 0..(TX_WIDTH[tx_sz] as usize >> 2) {
             for j in 0..(TX_HEIGHT[tx_sz] as usize >> 2) {
-                if y4 + j < self.g.mi_rows && x4 + i < self.g.mi_cols {
+                if y4 + j < self.local.mi_rows && x4 + i < self.local.mi_cols {
                     let k = self.mi.idx(y4 + j, x4 + i);
                     self.mi.tx_type[k] = t as u8;
                 }
@@ -619,8 +627,8 @@ impl<'a> TileWriter<'a> {
 
     fn all_zero_ctx(&self, plane: usize, tx_sz: usize, x4: usize, y4: usize, w4: usize, h4: usize) -> usize {
         let s = (plane > 0) as usize;
-        let max_x4 = self.g.mi_cols >> s;
-        let max_y4 = self.g.mi_rows >> s;
+        let max_x4 = self.local.mi_cols >> s;
+        let max_y4 = self.local.mi_rows >> s;
         let w = TX_WIDTH[tx_sz] as usize;
         let h = TX_HEIGHT[tx_sz] as usize;
         let bsize = SUBSAMPLED_SIZE[self.bsize][s][s] as usize;
@@ -681,8 +689,8 @@ impl<'a> TileWriter<'a> {
 
     fn dc_sign_ctx(&self, plane: usize, x4: usize, y4: usize, w4: usize, h4: usize) -> usize {
         let s = (plane > 0) as usize;
-        let max_x4 = self.g.mi_cols >> s;
-        let max_y4 = self.g.mi_rows >> s;
+        let max_x4 = self.local.mi_cols >> s;
+        let max_y4 = self.local.mi_rows >> s;
         let mut dc_sign = 0i32;
         for k in 0..w4 {
             if x4 + k < max_x4 {
@@ -712,7 +720,7 @@ impl<'a> TileWriter<'a> {
     // ---- motion vector prediction (7.10.2), single reference LAST_FRAME --------------------
 
     fn inside(&self, r: isize, c: isize) -> bool {
-        c >= 0 && c < self.g.mi_cols as isize && r >= 0 && r < self.g.mi_rows as isize
+        c >= 0 && c < self.local.mi_cols as isize && r >= 0 && r < self.local.mi_rows as isize
     }
 
     fn find_mv_stack(&mut self) {
@@ -737,7 +745,6 @@ impl<'a> TileWriter<'a> {
         for idx in 0..num_nearest {
             self.mvs.weight_stack[idx] += REF_CAT_LEVEL as u32;
         }
-        self.mvs.zero_mv_context = 0;
         // use_ref_frame_mvs = 0: no temporal candidates
         self.scan_point(-1, -1);
         if self.mvs.found_match {
@@ -780,7 +787,7 @@ impl<'a> TileWriter<'a> {
     fn scan_row(&mut self, delta_row: isize) {
         let bw4 = NUM_4X4_BLOCKS_WIDE[self.bsize] as isize;
         let (mi_row, mi_col) = (self.r as isize, self.c as isize);
-        let end4 = bw4.min(self.g.mi_cols as isize - mi_col).min(16);
+        let end4 = bw4.min(self.local.mi_cols as isize - mi_col).min(16);
         let mut delta_col = 0;
         let use_step16 = bw4 >= 16;
         let mut delta_row = delta_row;
@@ -811,7 +818,7 @@ impl<'a> TileWriter<'a> {
     fn scan_col(&mut self, delta_col: isize) {
         let bh4 = NUM_4X4_BLOCKS_HIGH[self.bsize] as isize;
         let (mi_row, mi_col) = (self.r as isize, self.c as isize);
-        let end4 = bh4.min(self.g.mi_rows as isize - mi_row).min(16);
+        let end4 = bh4.min(self.local.mi_rows as isize - mi_row).min(16);
         let mut delta_row = 0;
         let use_step16 = bh4 >= 16;
         let mut delta_col = delta_col;
@@ -899,8 +906,8 @@ impl<'a> TileWriter<'a> {
     fn extra_search(&mut self) {
         let (mi_row, mi_col) = (self.r as isize, self.c as isize);
         let n4 = NUM_4X4_BLOCKS_WIDE[self.bsize] as isize;
-        let w4 = n4.min(16).min(self.g.mi_cols as isize - mi_col);
-        let h4 = n4.min(16).min(self.g.mi_rows as isize - mi_row);
+        let w4 = n4.min(16).min(self.local.mi_cols as isize - mi_col);
+        let h4 = n4.min(16).min(self.local.mi_rows as isize - mi_row);
         let num4x4 = w4.min(h4);
         for pass in 0..2 {
             let mut idx = 0;
@@ -911,8 +918,7 @@ impl<'a> TileWriter<'a> {
                 }
                 let k = self.mi.idx(mv_row as usize, mv_col as usize);
                 // add_extra_mv_candidate( ) (no sign bias: a single forward reference)
-                let rfs = self.mi.ref_frame[k];
-                for &cand_ref in rfs.iter().take(2) {
+                for cand_ref in self.mi.ref_frame[k] {
                     if cand_ref > INTRA_FRAME as i8 {
                         let cand = self.mi.mv[k];
                         let n = self.mvs.num_mv_found;
@@ -933,7 +939,6 @@ impl<'a> TileWriter<'a> {
     }
 
     fn context_and_clamping(&mut self, num_new: usize) {
-        let bs = block_size_px(self.bsize) as i32;
         let n = self.mvs.num_mv_found;
         for idx in 0..n {
             let mut z = 0;
@@ -950,17 +955,18 @@ impl<'a> TileWriter<'a> {
             }
             self.mvs.drl_ctx_stack[idx] = z;
         }
+        // Clamp tile-local candidates against the frame-wide reference.
+        let row = (self.origin_mi[0] + self.r) as i32;
+        let col = (self.origin_mi[1] + self.c) as i32;
+        let border = MV_BORDER as i32 + block_size_px(self.bsize) as i32 * 8;
         let n4 = NUM_4X4_BLOCKS_WIDE[self.bsize] as i32;
-        for idx in 0..n {
-            let mut mv = self.mvs.ref_stack_mv[idx];
-            let border_r = MV_BORDER as i32 + bs * 8;
-            let to_top = -((self.r as i32 * 4) * 8);
-            let to_bottom = ((self.g.mi_rows as i32 - n4 - self.r as i32) * 4) * 8;
-            mv[0] = mv[0].clamp(to_top - border_r, to_bottom + border_r);
-            let to_left = -((self.c as i32 * 4) * 8);
-            let to_right = ((self.g.mi_cols as i32 - n4 - self.c as i32) * 4) * 8;
-            mv[1] = mv[1].clamp(to_left - border_r, to_right + border_r);
-            self.mvs.ref_stack_mv[idx] = mv;
+        let to_top = -row * 32;
+        let to_bottom = (self.frame.mi_rows as i32 - n4 - row) * 32;
+        let to_left = -col * 32;
+        let to_right = (self.frame.mi_cols as i32 - n4 - col) * 32;
+        for mv in &mut self.mvs.ref_stack_mv[..n] {
+            mv[0] = mv[0].clamp(to_top - border, to_bottom + border);
+            mv[1] = mv[1].clamp(to_left - border, to_right + border);
         }
         let (close, total) = (self.mvs.close_matches, self.mvs.total_matches);
         if close == 0 {
@@ -1036,5 +1042,61 @@ fn coeff_br_ctx(quant: &[i32], bwl: usize, txh: usize, pos: usize) -> usize {
         mag + 7
     } else {
         mag + 14
+    }
+}
+
+/// Width of the little-endian size fields for non-final tiles. A single tile returns 1.
+pub(super) fn tile_size_bytes(tiles: &[Vec<u8>]) -> usize {
+    let Some((_, preceding)) = tiles.split_last() else {
+        return 1;
+    };
+    let max_size_minus_one = preceding.iter().map(|tile| tile.len() - 1).max().unwrap_or(0);
+    (usize::BITS - max_size_minus_one.leading_zeros()).div_ceil(8).max(1) as usize
+}
+
+/// Appends an all-tiles group to a byte-aligned frame header. Tiles are nonempty,
+/// in row-major order. Use the width returned by `tile_size_bytes` in the frame header.
+pub(super) fn append_tile_group(payload: &mut Vec<u8>, tiles: &[Vec<u8>], tile_size_bytes: usize) {
+    let Some((last, preceding)) = tiles.split_last() else {
+        return;
+    };
+    if !preceding.is_empty() {
+        // tile_start_and_end_present_flag = 0 followed by zero alignment bits.
+        payload.push(0);
+        for tile in preceding {
+            let size_minus_one = (tile.len() - 1).to_le_bytes();
+            payload.extend_from_slice(&size_minus_one[..tile_size_bytes]);
+            payload.extend_from_slice(tile);
+        }
+    }
+    payload.extend_from_slice(last);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{append_tile_group, tile_size_bytes};
+
+    #[test]
+    fn all_tiles_group_prefixes_only_the_nonfinal_tiles() {
+        let tiles = [vec![0x11], vec![0x22; 257], vec![0x33; 65_537]];
+        let width = tile_size_bytes(&tiles);
+        assert_eq!(width, 2);
+
+        let mut payload = vec![0xAA];
+        append_tile_group(&mut payload, &tiles, width);
+        let second_tile_end = 7 + tiles[1].len();
+        assert_eq!(&payload[..7], &[0xAA, 0, 0, 0, 0x11, 0, 1]);
+        assert_eq!(&payload[7..second_tile_end], tiles[1].as_slice());
+        assert_eq!(&payload[second_tile_end..], tiles[2].as_slice());
+
+        assert_eq!(tile_size_bytes(&[vec![0x11; 256], vec![0x22]]), 1);
+    }
+
+    #[test]
+    fn single_tile_group_appends_only_the_tile_data() {
+        let tiles = [vec![0x11, 0x22]];
+        let mut payload = vec![0xAA];
+        append_tile_group(&mut payload, &tiles, tile_size_bytes(&tiles));
+        assert_eq!(payload, [0xAA, 0x11, 0x22]);
     }
 }
