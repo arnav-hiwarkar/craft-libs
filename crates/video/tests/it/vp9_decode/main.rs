@@ -7,4 +7,6 @@ mod robustness;
 mod synthetic;
 
 #[cfg(feature = "vp9-encode")]
+mod encode_rate;
+#[cfg(feature = "vp9-encode")]
 mod encode_tiles;

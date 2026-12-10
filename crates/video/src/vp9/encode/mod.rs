@@ -12,7 +12,8 @@
 //!   inter mode, reference, partition and motion vector probabilities, chosen from the frame's
 //!   own symbol counts (no backward adaptation: `refresh_frame_context` = 0).
 //! * **Rate control**: constant quality (quality → base_q_idx), or a target bitrate with a
-//!   per-frame q_idx model.
+//!   per-frame q_idx model; a key frame takes at most a few frame budgets and is coded again
+//!   when it lands outside its budget.
 //!
 //! The encoder reconstructs exactly what a decoder reconstructs (prediction, integer inverse
 //! transforms, loop filter), so prediction never drifts; [`Vp9Encoder::reconstruction`] returns
@@ -42,6 +43,16 @@ use transform::Quant;
 /// Largest width or height the 16-bit frame size fields can hold.
 const MAX_DIMENSION: u32 = 1 << 16;
 
+/// Bitrate mode: the most a key frame may take, in mean frame budgets (1 when every frame is a
+/// key frame), as the HEVC encoder caps its IDR target. Without it the first frame of a stream
+/// (and of every segment) takes most of a second's budget and starves the inter frames (B58).
+const KEY_CAP: f64 = 4.0;
+/// Bitrate mode: a key frame whose size falls outside this band around its target is coded again
+/// at a q index re-estimated from the trials, at most [`KEY_RECODES`] times. The first frame has
+/// no complexity estimate to choose its q index from; this is what keeps it in budget.
+const KEY_BAND: (f64, f64) = (0.5, 1.5);
+const KEY_RECODES: usize = 3;
+
 pub(crate) const BLOCK_8X8: u8 = 3;
 pub(crate) const BLOCK_16X16: u8 = 6;
 
@@ -52,7 +63,8 @@ pub struct EncoderConfig {
     /// clamped to 65536 by [`Vp9Encoder::new`].
     pub width: u32,
     pub height: u32,
-    /// 1..=100; 100 is lossless. With a target bitrate: the quality of the first frame.
+    /// 1..=100; 100 is lossless. With a target bitrate: the quality the first frame is tried at
+    /// before rate control re-codes it into its budget.
     pub quality: u8,
     /// Full-range (0–255) rather than limited (16–235) YUV; only signalled.
     pub full_range: bool,
@@ -234,31 +246,69 @@ impl Vp9Encoder {
             || (self.cfg.keyframe_interval > 1 && self.since_key >= self.cfg.keyframe_interval)
     }
 
-    /// The q index of the next frame.
-    fn pick_qidx(&mut self, key: bool) -> u8 {
+    /// Bitrate mode: the GOP length rate control plans for, and how many frame budgets a key
+    /// frame's share is worth.
+    fn gop(&self) -> (f64, f64) {
+        let interval = if self.cfg.keyframe_interval == 0 { 300.0 } else { self.cfg.keyframe_interval as f64 };
+        (interval, (interval / 6.0).clamp(1.0, 5.0))
+    }
+
+    /// Bitrate mode: the bits the next frame should take (`None`: constant quality).
+    fn frame_target(&self, key: bool) -> Option<f64> {
+        let kbps = self.cfg.target_kbps?;
+        let per_frame = kbps as f64 * 1000.0 / self.cfg.frame_rate.max(1.0);
+        let (interval, boost) = self.gop();
+        let cap = per_frame * if self.cfg.keyframe_interval == 1 { 1.0 } else { KEY_CAP };
+        // Key frames get a larger share of the group's budget, up to the cap.
+        let group = per_frame * interval;
+        let key_share = (group * boost / (boost + interval - 1.0)).min(cap);
+        let inter_share = (group - key_share) / (interval - 1.0).max(1.0);
+        let share = if key { key_share } else { inter_share };
+        // Pay back (or spend) the running difference over about a second.
+        let horizon = self.cfg.frame_rate.max(1.0);
+        let target = (share - self.rc.debt / horizon).max(share * 0.25);
+        Some(if key { target.min(cap) } else { target })
+    }
+
+    /// The q index of the next frame, for `target` bits in bitrate mode.
+    fn pick_qidx(&self, key: bool, target: Option<f64>) -> u8 {
         if self.lossless {
             return 0;
         }
-        let Some(kbps) = self.cfg.target_kbps else { return self.base_qidx };
-        let per_frame = kbps as f64 * 1000.0 / self.cfg.frame_rate.max(1.0);
-        let interval = if self.cfg.keyframe_interval == 0 { 300.0 } else { self.cfg.keyframe_interval as f64 };
-        // Key frames get a larger share of the group's budget.
-        let boost = (interval / 6.0).clamp(1.0, 5.0);
-        let group = per_frame * interval;
-        let key_share = group * boost / (boost + interval - 1.0);
-        let inter_share = (group - key_share) / (interval - 1.0).max(1.0);
-        let mut target = if key { key_share } else { inter_share };
-        // Pay back (or spend) the running difference over about a second.
-        let horizon = self.cfg.frame_rate.max(1.0);
-        target = (target - self.rc.debt / horizon).max(target * 0.25);
+        let Some(target) = target else { return self.base_qidx };
+        let (_, boost) = self.gop();
         let complexity = if key { self.rc.key_complexity } else { self.rc.inter_complexity.or(self.rc.key_complexity.map(|c| c / (boost * 2.0))) };
         let Some(cx) = complexity else { return self.base_qidx };
-        let step = (cx / target).max(4.0);
-        let mut q = (0..=255u8).min_by_key(|&q| ((AC_QLOOKUP[q as usize] as f64 - step).abs() * 16.0) as i64).unwrap_or(self.base_qidx);
+        let mut q = nearest_qidx(cx / target);
         if !key && let Some(last) = self.rc.last_inter_q {
             q = q.clamp(last.saturating_sub(24), last.saturating_add(24));
         }
         q.max(1)
+    }
+
+    /// Bitrate mode: re-code a key frame outside [`KEY_BAND`] of its target. Bits are modelled as
+    /// `a * step^-k`, with `k` = 1 until two trials give a slope.
+    fn fit_key(&self, y: &[u8], u: &[u8], v: &[u8], target: f64, mut qidx: u8, mut coded: Coded) -> (u8, Coded) {
+        let mut last: Option<(f64, f64)> = None;
+        for _ in 0..KEY_RECODES {
+            let bits = coded.data.len() as f64 * 8.0;
+            if (KEY_BAND.0 * target..=KEY_BAND.1 * target).contains(&bits) {
+                break;
+            }
+            let step = AC_QLOOKUP[qidx as usize] as f64;
+            let k = match last {
+                Some((s0, b0)) if s0 != step && b0 > 0.0 && bits > 0.0 => ((b0 / bits).ln() / (step / s0).ln()).clamp(0.5, 3.0),
+                _ => 1.0,
+            };
+            last = Some((step, bits));
+            let q = nearest_qidx(step * (bits / target).powf(1.0 / k)).max(1);
+            if q == qidx {
+                break;
+            }
+            let Some(next) = self.code(y, u, v, true, q) else { break };
+            (qidx, coded) = (q, next);
+        }
+        (qidx, coded)
     }
 
     fn rc_update(&mut self, key: bool, qidx: u8, bytes: usize) {
@@ -293,7 +343,25 @@ impl Vp9Encoder {
             return empty();
         }
         let key = self.is_key_due(force_key);
-        let qidx = self.pick_qidx(key);
+        let target = self.frame_target(key);
+        let qidx = self.pick_qidx(key, target);
+        let Some(coded) = self.code(y, u, v, key, qidx) else { return empty() };
+        let (qidx, Coded { data, planes, mi, level }) = match target {
+            Some(target) if key => self.fit_key(y, u, v, target, qidx, coded),
+            _ => (qidx, coded),
+        };
+        // State for the next frame.
+        self.mvs = mi.iter().map(|m| if m.inter { m.mv } else { Mv::ZERO }).collect();
+        self.reference = Some(planes);
+        self.since_key = if key { 1 } else { self.since_key + 1 };
+        self.rc_update(key, qidx, data.len());
+        EncodedFrame { data, key, q_idx: qidx, filter_level: level }
+    }
+
+    /// Code one frame at `qidx` without changing the encoder's state. `None` when the padded
+    /// planes cannot be addressed.
+    fn code(&self, y: &[u8], u: &[u8], v: &[u8], key: bool, qidx: u8) -> Option<Coded> {
+        let (w, h) = (self.cfg.width.max(1) as usize, self.cfg.height.max(1) as usize);
         let lossless = qidx == 0;
         let mi_cols = w.div_ceil(8);
         let mi_rows = h.div_ceil(8);
@@ -302,9 +370,7 @@ impl Vp9Encoder {
         let (pw, ph) = (sb_cols * 64, sb_rows * 64);
         // The padded planes are allocated at 1.5 x this (source and reconstruction each); 65536 x
         // 65536 overflows it on 32-bit targets.
-        if pw.checked_mul(ph).and_then(|n| n.checked_mul(3)).is_none() {
-            return empty();
-        }
+        let _padded = pw.checked_mul(ph)?.checked_mul(3)?;
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let mut planes = [Plane::new(y, w, h, pw, ph), Plane::new(u, cw, ch, pw / 2, ph / 2), Plane::new(v, cw, ch, pw / 2, ph / 2)];
         // Choose the maximum allowed by tile_info (6.2.13), independent of worker count.
@@ -416,13 +482,22 @@ impl Vp9Encoder {
         if out.last().is_some_and(|b| b & 0xe0 == 0xc0) {
             out.push(0);
         }
-        // State for the next frame.
-        self.mvs = mi.iter().map(|m| if m.inter { m.mv } else { Mv::ZERO }).collect();
-        self.reference = Some(planes);
-        self.since_key = if key { 1 } else { self.since_key + 1 };
-        self.rc_update(key, qidx, out.len());
-        EncodedFrame { data: out, key, q_idx: qidx, filter_level: level }
+        Some(Coded { data: out, planes, mi, level })
     }
+}
+
+/// One frame coded at a q index, not yet committed as the encoder's state.
+struct Coded {
+    data: Vec<u8>,
+    planes: [Plane; 3],
+    mi: Vec<Mi>,
+    level: u8,
+}
+
+/// The q index whose AC step is nearest `step` (at least 4, the step of q index 0).
+fn nearest_qidx(step: f64) -> u8 {
+    let step = step.max(4.0);
+    (0..=255u8).min_by_key(|&q| ((AC_QLOOKUP[q as usize] as f64 - step).abs() * 16.0) as i64).unwrap_or(255)
 }
 
 /// Collect tile work in column order, independent of the order workers finish.
