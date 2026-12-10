@@ -113,7 +113,7 @@ workflows:
         - 'storytold/craft-common-actions@0bef64f155fcea81edbd9542381777358bfbdcf4'
     '.github/workflows/xc-quick.yml':
         - 'actions/checkout@v7.0.1'
-        - 'arnav-hiwarkar/craft-common-actions@xc/base'
+        - 'arnav-hiwarkar/craft-common-actions@1d75b991611e03e9559432467b890d4b8ccba6cb'
         - 'step-security/harden-runner@v2.24.0'
         - 'storytold/craft-common-actions@0bef64f155fcea81edbd9542381777358bfbdcf4'
 dependencies:
@@ -152,7 +152,7 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'arnav-hiwarkar/craft-common-actions@xc/base':
+    'arnav-hiwarkar/craft-common-actions@1d75b991611e03e9559432467b890d4b8ccba6cb':
         ref: 'xc/base'
         commit: 'sha1-1d75b991611e03e9559432467b890d4b8ccba6cb'
         owner_id: 127113054
