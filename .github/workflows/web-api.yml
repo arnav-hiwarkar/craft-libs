@@ -3,7 +3,7 @@ name: Web API (page command API)
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ['crates/web-api/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web-api.yml']
   pull_request:
     paths: ['crates/web-api/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/web-api.yml']
@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   web-api:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     # One OS: the crate is platform-independent JSON handling plus wasm32; no platform code.
     timeout-minutes: 30
     runs-on: ubuntu-latest
