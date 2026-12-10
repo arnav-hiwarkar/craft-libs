@@ -81,6 +81,11 @@ EXCEPTIONS = {
     }.items()
     for path in paths
 }
+# Targets already on xc/base when the check merged but missing from the list above: they reached xc/base
+# through a sync of upstream main after the check's PR CI ran (its base was fdf5d84cc).
+EXCEPTIONS[("craft-update", "tests/release_build.rs")] = (
+    "pre-existing on xc/base (upstream f336fa63f, synced after the check's CI base); fold into tests/it/ in its own PR"
+)
 
 
 def test_targets(metadata):
