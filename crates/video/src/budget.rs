@@ -61,3 +61,5 @@ mod tests {
         assert!(!shape(1 << 31, 1 << 31).fits(u64::MAX, u64::MAX));
     }
 }
+
+// P0-CI-CL fork gate probe (never merged).
