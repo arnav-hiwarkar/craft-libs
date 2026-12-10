@@ -152,7 +152,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, macos-15]
-        threads: ${{ fromJSON(inputs.threads) }}
+        threads: ${{ fromJSON(inputs.threads || '[2,10]') }}
     uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@7d5b81b76202e7485486d7b6f8e492ad9943f68c
     with:
       base-sha: ${{ inputs.base-sha }}
