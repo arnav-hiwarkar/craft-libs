@@ -249,3 +249,23 @@ their provenance in their headers.
 The media catalog tests generate their OP-Atom files and Broadcast Wave recordings at runtime with Craft-Libs writers and synthetic samples, under MIT OR Apache-2.0. The catalog uses [rusqlite](https://github.com/rusqlite/rusqlite) and libsqlite3-sys (MIT), which bundles [SQLite](https://sqlite.org/copyright.html) (public domain). File digests use the existing [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) dependency. Versions are pinned in Cargo.lock and the SQLite dependency notices are in NOTICE.
 
 The OP-Atom rename regression in `crates/aaf/src/aaf/tests.rs` generates its AAF edits and both mono MXFs at runtime from literal identifiers and synthetic PCM samples. The fixture generator and inputs are original Craft-Libs test material under MIT OR Apache-2.0.
+
+## AV1 patent licence
+
+`licenses/aom/PATENTS.txt` is the Alliance for Open Media Patent License 1.0, copied unmodified
+from `PATENTS.md` of SVT-AV1 v4.3.1 (an AOM project; the same text as
+https://aomedia.org/license/patent-license/). It covers the AV1 code in `crates/video` (AV1
+decoder and encoder), `crates/image-codecs` (AVIF) and `vendor/svt-av1`.
+
+## Vendored SVT-AV1 encoder
+
+| Path | Author | Source | Licence |
+|---|---|---|---|
+| `vendor/svt-av1/` except `third_party/` (unmodified) | Alliance for Open Media, Intel Corporation and the contributors in the file headers | [SVT-AV1 v4.3.1](https://github.com/AOMediaCodec/SVT-AV1/tree/v4.3.1), commit `462771f87694e959cc1d3f9addde23d7015662e3` | BSD-3-Clause-Clear (`LICENSE.md`) + AOM Patent License 1.0 (`PATENTS.md`) |
+| `vendor/svt-av1/third_party/aom/`, `third_party/aom_dsp/` | Alliance for Open Media | as above | BSD-2-Clause (`LICENSE-BSD2.md`) + AOM Patent License 1.0 |
+| `vendor/svt-av1/third_party/fastfeat/` | Edward Rosten | as above | BSD-3-Clause (`third_party/fastfeat/LICENSE`) |
+| `vendor/svt-av1/third_party/safestringlib/` | Intel Corporation | as above | MIT (`third_party/safestringlib/LICENSE`) |
+
+Pruned by `scripts/vendor-svt-av1.sh` (keep list in the script; `ffmpeg_plugin/` is excluded while
+unpacking and never read). `vendor/svt-av1/SOURCE.json` records the per-file SHA-256 and the
+pinned tree hash; `scripts/vendor-svt-av1.sh --check` verifies them.
