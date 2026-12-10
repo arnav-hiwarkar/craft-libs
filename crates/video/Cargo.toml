@@ -139,6 +139,18 @@ required-features = ["hevc-decode"]
 name = "vp9_vp9dec"
 required-features = ["vp9-decode"]
 
+[[example]]
+name = "hevc_enc_bench"
+required-features = ["hevc-encode"]
+
+[[example]]
+name = "vp9_enc_bench"
+required-features = ["vp9-encode"]
+
+[[example]]
+name = "av1_enc_bench"
+required-features = ["av1-encode"]
+
 [[test]]
 name = "it"
 path = "tests/it/main.rs"
