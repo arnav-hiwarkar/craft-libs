@@ -2,7 +2,7 @@ name: House rules
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths:
       - AGENTS.md
       - CLAUDE.md

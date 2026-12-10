@@ -22,6 +22,12 @@ use craft_gpu_providers::{EchoProvider, PremulCompositeProvider, ReadbackProvide
 
 use crate::WgpuContext;
 
+/// Whether a missing adapter fails the test instead of skipping it: `CRAFT_GPU_REQUIRED=1`, which
+/// the Linux gate sets, so a runner that lost its Vulkan driver cannot pass by skipping.
+fn gpu_required() -> bool {
+    std::env::var_os("CRAFT_GPU_REQUIRED").is_some_and(|v| v == "1")
+}
+
 /// A real device if this host has one; otherwise `None` with a loud, honest message instead of a
 /// failed assertion. Call at the top of every test in this module.
 fn real_context_or_skip(test_name: &str) -> Option<WgpuContext> {
@@ -29,6 +35,7 @@ fn real_context_or_skip(test_name: &str) -> Option<WgpuContext> {
     if ctx.has_device() {
         return Some(ctx);
     }
+    assert!(!gpu_required(), "{test_name}: no real wgpu device, and CRAFT_GPU_REQUIRED=1");
     eprintln!(
         "SKIP {test_name}: no real wgpu device in this environment (no backend feature compiled \
          in, or `request_adapter` found nothing). This is RFC-0022's defined no-adapter path, not \

@@ -6,7 +6,7 @@
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths:
       - 'crates/ai-core/**'
       - 'crates/atomic/**'

@@ -2,7 +2,7 @@ name: Proofing
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   pull_request:
     paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
