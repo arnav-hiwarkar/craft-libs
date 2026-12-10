@@ -60,6 +60,6 @@ jobs:
   build:
     needs: source
     if: ${{ !cancelled() }}
-    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/svt-av1.yml@fd0969f8343a835d6a380f33171c83c82ca92e33
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/svt-av1.yml@b29e2d3c3d44f7d67a9aa922967f4757724a40d4
     with:
       bindings-artifact: svt-bindings

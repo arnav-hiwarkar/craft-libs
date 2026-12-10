@@ -99,6 +99,9 @@ pub struct Config {
 
 /// The largest frame side the encoder accepts.
 const MAX_SIDE: u32 = 16384;
+/// The encoder's own frame-rate and bitrate ceilings (checked here, before its arithmetic can overflow).
+const MAX_FPS: u64 = 240;
+const MAX_KBPS: u32 = 100_000;
 
 impl Config {
     /// 8-bit, preset 8, CRF 35, encoder-chosen key frames and threads, BT.709 limited range.
@@ -122,15 +125,28 @@ impl Config {
         if !(1..=MAX_SIDE).contains(&self.width) || !(1..=MAX_SIDE).contains(&self.height) {
             return bad(format!("size {}x{} outside 1..={MAX_SIDE}", self.width, self.height));
         }
-        if self.rate.0 == 0 || self.rate.1 == 0 {
-            return bad(format!("frame rate {}/{}", self.rate.0, self.rate.1));
+        let (num, den) = (u64::from(self.rate.0), u64::from(self.rate.1));
+        if num == 0 || den == 0 || num > MAX_FPS * den || den > num * 1000 {
+            return bad(format!("frame rate {num}/{den} outside 1/1000 ..= {MAX_FPS} fps"));
+        }
+        // The encoder's Arm input copy handles planes 4, 8 or 16 bytes wide two rows at a time:
+        // with an odd row count it drops the last row, and with one row it reads past the plane.
+        // Refused on every target so a picture size behaves the same everywhere.
+        let bytes = if self.bit_depth == BitDepth::Ten { 2 } else { 1 };
+        let (cw, ch) = self.chroma();
+        for (w, h) in [(self.width, self.height), (cw, ch)] {
+            if matches!(w * bytes, 4 | 8 | 16) && h % 2 == 1 {
+                return bad(format!("a {w}x{h} plane (narrow and odd height) is not supported"));
+            }
         }
         if self.preset > 13 {
             return bad(format!("preset {} outside 0..=13", self.preset));
         }
         match self.rate_control {
             RateControl::Crf(q) if q > 63 => return bad(format!("crf {q} outside 0..=63")),
-            RateControl::Vbr { kbps: 0 } => return bad("vbr target 0 kbit/s".into()),
+            RateControl::Vbr { kbps } if kbps == 0 || kbps > MAX_KBPS => {
+                return bad(format!("vbr target {kbps} kbit/s outside 1..={MAX_KBPS}"));
+            }
             RateControl::Vbr { .. } if self.force_keys => {
                 return bad("forced key frames need crf rate control".into());
             }

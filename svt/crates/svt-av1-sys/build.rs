@@ -77,26 +77,27 @@ fn hex_sha256(bytes: &[u8]) -> String {
 /// Accepts `dir` only if its stamp names this source, target and flags and the library matches
 /// the hash the stamp records.
 fn check_stamp(dir: &Path, expected: &[(&str, String)], target: &str) -> Result<(), String> {
-    let text = fs::read_to_string(dir.join(STAMP)).map_err(|e| format!("no readable {STAMP}: {e}"))?;
-    let mut lines = text.lines();
-    if lines.next() != Some(STAMP_VERSION) {
-        return Err(format!("{STAMP} is not `{STAMP_VERSION}`"));
-    }
-    let fields: Vec<(&str, &str)> = lines.filter_map(|l| l.split_once(' ')).collect();
-    let field = |key: &str| fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
-    for (key, want) in expected {
-        match field(key) {
-            Some(got) if got == want.as_str() => {}
-            got => return Err(format!("stamp {key} is {got:?}, this build needs {want}")),
-        }
-    }
+    let stamp = dir.join(STAMP);
     let lib = dir.join("lib").join(lib_name(target));
+    // A stamp or library replaced in place under the same directory must re-run this check.
+    println!("cargo:rerun-if-changed={}", stamp.display());
+    println!("cargo:rerun-if-changed={}", lib.display());
+    let text = fs::read_to_string(&stamp).map_err(|e| format!("no readable {STAMP}: {e}"))?;
     let bytes = fs::read(&lib).map_err(|e| format!("cannot read {}: {e}", lib.display()))?;
-    let got = hex_sha256(&bytes);
-    match field("lib") {
-        Some(want) if want == got => Ok(()),
-        want => Err(format!("{} hashes to {got}, stamp says {want:?}", lib.display())),
+    // scripts/build-svt-av1.sh writes exactly these lines in this order; anything else is refused.
+    let mut want = format!("{STAMP_VERSION}\n");
+    for (key, value) in expected {
+        want.push_str(&format!("{key} {value}\n"));
     }
+    want.push_str(&format!("lib {}\n", hex_sha256(&bytes)));
+    if text == want {
+        return Ok(());
+    }
+    let differs = want.lines().zip(text.lines().chain(std::iter::repeat(""))).find(|(w, t)| w != t);
+    Err(match differs {
+        Some((w, t)) => format!("stamp has `{t}`, this build needs `{w}`"),
+        None => format!("{STAMP} has extra content"),
+    })
 }
 
 fn require_tool(tool: &str) {

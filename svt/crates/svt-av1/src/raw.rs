@@ -1,10 +1,12 @@
 //! The only module that calls SVT-AV1 (AGENTS.md: `unsafe` lives here and in the generated
-//! bindings). Every function here is safe to call with any arguments the safe types allow; the
-//! callers in `lib.rs` validate sizes before they get here.
+//! bindings). These functions are crate-internal and rely on `lib.rs` for two preconditions it
+//! checks before every call: pictures match the configured size (`Encoder::send` pads them, see
+//! `padded`), and `send`/`packet`/`send_eos` run only after `init` succeeded.
 #![allow(unsafe_code)]
 
 use std::ffi::CString;
 use std::ptr::{self, NonNull};
+use std::sync::Mutex;
 
 use craft_svt_av1_sys as sys;
 
@@ -29,6 +31,12 @@ pub(crate) struct RawPacket {
     pub key: bool,
     pub eos: bool,
 }
+
+/// SVT-AV1's init writes process-wide CPU dispatch tables (same values every time). Two inits at
+/// once would race each other; this lock keeps them one at a time. Encoders already running
+/// still read the tables while a later init rewrites them with identical values (upstream issue,
+/// recorded as a bug).
+static INIT: Mutex<()> = Mutex::new(());
 
 fn check(call: &'static str, code: sys::EbErrorType) -> Result<(), SvtError> {
     if code == sys::EbErrorType::EB_ErrorNone { Ok(()) } else { Err(SvtError::Library { call, code: i64::from(code.0) }) }
@@ -68,11 +76,13 @@ impl Handle {
         // SAFETY: the handle came from init_handle and the configuration is live; the library copies it.
         let code = unsafe { sys::svt_av1_enc_set_parameter(self.component.as_ptr(), &mut *self.config) };
         check("svt_av1_enc_set_parameter", code)?;
+        // A failed init can still hold allocations only `svt_av1_enc_deinit` frees, so Drop
+        // deinitialises once init has been attempted.
+        self.initialised = true;
+        let _one_at_a_time = INIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         // SAFETY: the handle is configured and has not been initialised yet.
         let code = unsafe { sys::svt_av1_enc_init(self.component.as_ptr()) };
-        check("svt_av1_enc_init", code)?;
-        self.initialised = true;
-        Ok(())
+        check("svt_av1_enc_init", code)
     }
 
     /// The sequence header OBU(s), copied.
@@ -144,11 +154,17 @@ impl Handle {
         if code == sys::EbErrorType::EB_NoErrorEmptyQueue {
             return Ok(None);
         }
-        check("svt_av1_enc_get_packet", code)?;
-        // SAFETY: on success `out` points at a packet the library owns until it is released below.
+        // SAFETY: `out` is null or points at a packet the library lent us (even with an error
+        // code); it stays valid until it is released below.
         let Some(buffer) = (unsafe { out.as_ref() }) else {
+            check("svt_av1_enc_get_packet", code)?;
             return Ok(None);
         };
+        if code != sys::EbErrorType::EB_ErrorNone {
+            // SAFETY: `out` came from svt_av1_enc_get_packet and is released exactly once; `buffer` is not used after.
+            unsafe { sys::svt_av1_enc_release_out_buffer(&mut out) };
+            return check("svt_av1_enc_get_packet", code).map(|()| None);
+        }
         let packet = RawPacket {
             data: copy_out(buffer),
             pts: buffer.pts,

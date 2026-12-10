@@ -7,6 +7,8 @@ license = "(MIT OR Apache-2.0) AND BSD-3-Clause-Clear"
 rust-version.workspace = true
 repository.workspace = true
 links = "SvtAv1Enc"
+# Git-only: the build reads ../../../vendor/svt-av1, outside the package.
+publish = false
 build = "build.rs"
 
 [lints]

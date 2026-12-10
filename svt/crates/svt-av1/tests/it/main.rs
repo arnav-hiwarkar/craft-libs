@@ -13,29 +13,41 @@ fn plane(w: u32, h: u32, t: usize, max: u16) -> Vec<u16> {
     (0..h).flat_map(|y| (0..w).map(move |x| ((x * 2 + y + t as u32 * 3) % (span / 2) + span / 4) as u16)).collect()
 }
 
-fn clip(max: u16) -> Vec<[Vec<u16>; 3]> {
-    (0..FRAMES).map(|t| [plane(W, H, t, max), plane(W / 2, H / 2, t + 7, max), plane(W / 2, H / 2, t + 13, max)]).collect()
+/// Tightly packed Y, U, V planes of a `w`x`h` 4:2:0 clip.
+fn clip(w: u32, h: u32, max: u16) -> Vec<[Vec<u16>; 3]> {
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    (0..FRAMES).map(|t| [plane(w, h, t, max), plane(cw, ch, t + 7, max), plane(cw, ch, t + 13, max)]).collect()
 }
 
-fn encode(config: &Config, frames: &[[Vec<u16>; 3]]) -> (Vec<u8>, Vec<Packet>) {
+/// `tight` rows of `w` samples re-laid with `pad` extra samples per row.
+fn with_stride(tight: &[u16], w: u32, pad: u32) -> Vec<u16> {
+    tight.chunks(w as usize).flat_map(|row| row.iter().copied().chain(std::iter::repeat_n(0, pad as usize))).collect()
+}
+
+/// Encodes `frames` with every row padded by `pad` samples.
+fn encode(config: &Config, frames: &[[Vec<u16>; 3]], pad: u32) -> (Vec<u8>, Vec<Packet>) {
+    let (w, cw) = (config.width, config.width.div_ceil(2));
     let mut encoder = Encoder::open(config).expect("open");
     let mut packets = Vec::new();
     for (t, f) in frames.iter().enumerate() {
-        let eight: Vec<Vec<u8>> = f.iter().map(|p| p.iter().map(|&s| s as u8).collect()).collect();
+        let wide = [with_stride(&f[0], w, pad), with_stride(&f[1], cw, pad), with_stride(&f[2], cw, pad)];
+        let eight: Vec<Vec<u8>> = wide.iter().map(|p| p.iter().map(|&s| s as u8).collect()).collect();
         let planes = match config.bit_depth {
-            BitDepth::Ten => Planes::Ten([&f[0], &f[1], &f[2]]),
+            BitDepth::Ten => Planes::Ten([&wide[0], &wide[1], &wide[2]]),
             _ => Planes::Eight([&eight[0], &eight[1], &eight[2]]),
         };
-        let frame = Frame { planes, strides: [W, W / 2, W / 2], pts: t as i64 };
+        let frame = Frame { planes, strides: [w + pad, cw + pad, cw + pad], pts: t as i64 };
         encoder.send(&frame, false).expect("send");
         while let Some(p) = encoder.receive().expect("receive") {
             packets.push(p);
         }
     }
     encoder.flush().expect("flush");
+    encoder.flush().expect("a second flush is harmless");
     while let Some(p) = encoder.receive().expect("receive after flush") {
         packets.push(p);
     }
+    assert!(encoder.receive().expect("receive at end").is_none(), "the end of the stream stays ended");
     (encoder.sequence_header().to_vec(), packets)
 }
 
@@ -54,34 +66,60 @@ fn psnr(a: &[u16], b: &[u16], max: u16) -> f64 {
     10.0 * (f64::from(max).powi(2) / mse.max(1e-9)).log10()
 }
 
-fn round_trip(bit_depth: BitDepth, max: u16) {
-    let mut config = Config::new(W, H, (25, 1));
-    config.bit_depth = bit_depth;
-    config.preset = 12;
-    config.rate_control = RateControl::Crf(20);
-    let frames = clip(max);
-    let (header, packets) = encode(&config, &frames);
+fn round_trip(config: &Config, pad: u32) {
+    let max = if config.bit_depth == BitDepth::Ten { 1023 } else { 255 };
+    let frames = clip(config.width, config.height, max);
+    let (header, packets) = encode(config, &frames, pad);
     assert!(!header.is_empty(), "the encoder gives a sequence header");
     assert!(packets.first().is_some_and(|p| p.key), "the first packet is a key frame");
 
     let pictures = decode(&header, &packets);
     assert_eq!(pictures.len(), FRAMES, "every sent picture comes back");
     for (t, picture) in pictures.iter().enumerate() {
-        assert_eq!((picture.width, picture.height), (W, H));
+        assert_eq!((picture.width, picture.height), (config.width, config.height));
         assert_eq!(u16::from(picture.bit_depth), if max > 255 { 10 } else { 8 });
         let quality = psnr(&picture.planes[0], &frames[t][0], max);
         assert!(quality > 30.0, "frame {t} luma PSNR {quality:.1} dB is too low");
     }
 }
 
+fn fast(width: u32, height: u32, bit_depth: BitDepth) -> Config {
+    let mut config = Config::new(width, height, (25, 1));
+    config.bit_depth = bit_depth;
+    config.preset = 12;
+    config.rate_control = RateControl::Crf(20);
+    config
+}
+
 #[test]
 fn eight_bit_clip_decodes_back() {
-    round_trip(BitDepth::Eight, 255);
+    round_trip(&fast(W, H, BitDepth::Eight), 0);
+}
+
+#[test]
+fn odd_size_with_padded_rows_decodes_back() {
+    round_trip(&fast(66, 34, BitDepth::Eight), 5);
+}
+
+#[test]
+fn vbr_clip_decodes_back() {
+    let mut config = fast(W, H, BitDepth::Eight);
+    config.rate_control = RateControl::Vbr { kbps: 2000 };
+    round_trip(&config, 0);
 }
 
 #[test]
 fn ten_bit_clip_decodes_back() {
-    round_trip(BitDepth::Ten, 1023);
+    round_trip(&fast(W, H, BitDepth::Ten), 3);
+}
+
+#[test]
+fn encoders_open_and_drop_repeatedly() {
+    for _ in 0..3 {
+        let a = Encoder::open(&fast(W, H, BitDepth::Eight)).expect("open");
+        let b = Encoder::open(&fast(W, H, BitDepth::Ten)).expect("open a second at once");
+        drop((a, b));
+    }
 }
 
 #[test]
@@ -90,7 +128,7 @@ fn forced_key_frame_lands_where_asked() {
     config.preset = 12;
     config.force_keys = true;
     let mut encoder = Encoder::open(&config).expect("open");
-    let frames = clip(255);
+    let frames = clip(W, H, 255);
     let mut packets = Vec::new();
     for (t, f) in frames.iter().enumerate() {
         let eight: Vec<Vec<u8>> = f.iter().map(|p| p.iter().map(|&s| s as u8).collect()).collect();
@@ -148,6 +186,19 @@ fn invalid_configs_are_refused() {
     let mut c = base.clone();
     c.rate_control = RateControl::Vbr { kbps: 500 };
     c.force_keys = true;
+    cases.push(c);
+    let mut c = base.clone();
+    c.rate_control = RateControl::Vbr { kbps: u32::MAX };
+    cases.push(c);
+    let mut c = base.clone();
+    c.rate = (u32::MAX, 1);
+    cases.push(c);
+    let mut c = base.clone();
+    c.rate = (1, u32::MAX);
+    cases.push(c);
+    // 16-wide chroma with an odd row count (see Config::validate).
+    let mut c = base.clone();
+    (c.width, c.height) = (32, 66);
     cases.push(c);
     for c in cases {
         assert!(matches!(Encoder::open(&c), Err(SvtError::InvalidConfig(_))), "{c:?}");
