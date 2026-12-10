@@ -10,3 +10,5 @@ mod synthetic;
 mod encode_rate;
 #[cfg(feature = "vp9-encode")]
 mod encode_tiles;
+#[cfg(feature = "vp9-encode")]
+mod static_skip;
