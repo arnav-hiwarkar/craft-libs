@@ -3,7 +3,7 @@ use craft_media::CodecId;
 
 /// A two-channel tone with a different pitch per channel, long enough for several AAC frames.
 fn tone(len: usize) -> [Vec<f32>; 2] {
-    let wave = |hz: f32| (0..len).map(|i| (i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect();
+    let wave = |hz: f32| -> Vec<f32> { (0..len).map(|i| (i as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.5).collect() };
     [wave(440.0), wave(660.0)]
 }
 

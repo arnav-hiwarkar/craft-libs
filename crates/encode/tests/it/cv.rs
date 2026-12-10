@@ -1,6 +1,4 @@
-use craft_encode::{
-    Colour, EncodeError, EncodeRequest, Engine, EngineParams, FrameHints, InputFrame, Packet, RateMode, Registry, Reuse, register_software,
-};
+use craft_encode::{EncodeError, EncodeRequest, Engine, EngineParams, FrameHints, InputFrame, Packet, RateMode, Registry, Reuse, register_software};
 use craft_media::CodecId;
 
 const W: usize = 64;
@@ -11,7 +9,7 @@ const TICK: i64 = 1001;
 
 /// Moving 8-bit gradients, tightly packed: luma, then the two chroma planes.
 fn picture(i: usize) -> [Vec<u8>; 3] {
-    let plane = |w: usize, h: usize, k: usize| (0..w * h).map(|p| ((p % w) * 3 + (p / w) * 2 + i * k) as u8).collect();
+    let plane = |w: usize, h: usize, k: usize| -> Vec<u8> { (0..w * h).map(|p| ((p % w) * 3 + (p / w) * 2 + i * k) as u8).collect() };
     [plane(W, H, 5), plane(W / 2, H / 2, 3), plane(W / 2, H / 2, 7)]
 }
 
@@ -30,9 +28,7 @@ fn registry() -> Registry {
 }
 
 fn request(codec: CodecId, rate: RateMode) -> EncodeRequest {
-    let mut req = EncodeRequest::new(codec, W as u32, H as u32, (30_000, 1001), rate);
-    req.colour = Colour::default();
-    req
+    EncodeRequest::new(codec, W as u32, H as u32, (30_000, 1001), rate)
 }
 
 /// Submits every picture, collecting packets as they become ready, then finishes.

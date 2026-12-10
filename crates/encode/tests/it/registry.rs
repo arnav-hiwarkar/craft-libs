@@ -150,7 +150,7 @@ fn when_no_engine_opens_the_first_failure_is_returned() {
     first.open_fails = true;
     let mut second = fake("second", CodecId::H264);
     second.open_fails = true;
-    let err = registry(vec![first, second]).open(&request()).err().unwrap();
+    let err = registry(vec![first, second]).open(&request()).unwrap_err();
     assert!(matches!(err, EncodeError::Engine { ref engine, .. } if engine.as_str() == "first"));
 }
 
