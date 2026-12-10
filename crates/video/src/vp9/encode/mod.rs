@@ -23,6 +23,8 @@
 use craft_media::bitstream::BitWriter;
 use craft_media::isobmff::VpcConfig;
 use craft_media::{CodecId, CodecParams};
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 mod bool;
 mod lf;
@@ -101,18 +103,16 @@ impl EncodedFrame {
 pub(crate) struct Plane {
     /// Stride (superblock-aligned width).
     pub w: usize,
-    /// Last valid column / row for intra prediction edges (the 8-aligned mode-info grid).
-    pub max_x: usize,
-    pub max_y: usize,
     /// Visible size.
     pub vis_w: usize,
     pub vis_h: usize,
     pub src: Vec<u8>,
+    /// Filled once the coded tile columns have been assembled.
     pub rec: Vec<u8>,
 }
 
 impl Plane {
-    fn new(data: &[u8], vw: usize, vh: usize, w: usize, h: usize, max_x: usize, max_y: usize) -> Plane {
+    fn new(data: &[u8], vw: usize, vh: usize, w: usize, h: usize) -> Plane {
         let mut src = vec![0u8; w * h];
         for y in 0..h {
             let sy = y.min(vh.saturating_sub(1));
@@ -121,7 +121,7 @@ impl Plane {
                 src[y * w + x] = data.get(sy * vw + sx).copied().unwrap_or(128);
             }
         }
-        Plane { w, max_x, max_y, vis_w: vw, vis_h: vh, src, rec: vec![0; w * h] }
+        Plane { w, vis_w: vw, vis_h: vh, src, rec: Vec::new() }
     }
 }
 
@@ -152,7 +152,6 @@ pub struct Vp9Encoder {
     cfg: EncoderConfig,
     base_qidx: u8,
     lossless: bool,
-    frames: u64,
     since_key: u32,
     /// The reconstruction of the last frame (the LAST reference): planes at their strides.
     reference: Option<[Plane; 3]>,
@@ -177,7 +176,6 @@ impl Vp9Encoder {
             cfg,
             base_qidx,
             lossless,
-            frames: 0,
             since_key: 0,
             reference: None,
             mvs: vec![],
@@ -308,12 +306,8 @@ impl Vp9Encoder {
             return empty();
         }
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-        let mut planes = [
-            Plane::new(y, w, h, pw, ph, mi_cols * 8 - 1, mi_rows * 8 - 1),
-            Plane::new(u, cw, ch, pw / 2, ph / 2, mi_cols * 4 - 1, mi_rows * 4 - 1),
-            Plane::new(v, cw, ch, pw / 2, ph / 2, mi_cols * 4 - 1, mi_rows * 4 - 1),
-        ];
-        // Tile columns: as few as the width allows (tile_info, 6.2.13).
+        let mut planes = [Plane::new(y, w, h, pw, ph), Plane::new(u, cw, ch, pw / 2, ph / 2), Plane::new(v, cw, ch, pw / 2, ph / 2)];
+        // Choose the maximum allowed by tile_info (6.2.13), independent of worker count.
         let mut min_log2 = 0;
         while (64usize << min_log2) < sb_cols {
             min_log2 += 1;
@@ -323,7 +317,7 @@ impl Vp9Encoder {
             max_log2 += 1;
         }
         max_log2 -= 1;
-        let tile_cols = 1usize << min_log2;
+        let tile_cols = 1usize << max_log2;
         let quant = Quant { dcq: DC_QLOOKUP[qidx as usize], acq: AC_QLOOKUP[qidx as usize], lossless, round_dc: 0.5, round_ac: 0.38 };
         let step = AC_QLOOKUP[qidx as usize] as f64 / 8.0;
         let lambda_sse = 0.35 * step * step;
@@ -337,25 +331,26 @@ impl Vp9Encoder {
         let prev = (!key && self.mvs.len() == mi_cols * mi_rows).then_some(&self.mvs[..]);
         let phases = refs.as_ref().map(|r| mc::PhasePlanes::new(&r[0], 48));
         let fp = tile::FrameParams { key, quant, mi_cols, mi_rows, refs, phases, prev_mvs: prev, lambda_sad: lambda_sse.sqrt(), lambda_sse };
-        let mut mi = vec![Mi::default(); mi_cols * mi_rows];
-        let mut writers = vec![];
-        for t in 0..tile_cols {
-            let start = (((t * sb_cols) >> min_log2) * 8).min(mi_cols);
-            let end = ((((t + 1) * sb_cols) >> min_log2) * 8).min(mi_cols);
-            let mut tile = tile::Tile::new(&fp, &mut planes, &mut mi, start, end);
-            tile.code();
-            writers.push(tile.w);
-        }
-        // Forward probability updates from this frame's counts.
-        let defaults = Probs::defaults();
+        let offset = |t: usize| (((t * sb_cols) >> max_log2) << 3).min(mi_cols);
+        let coded = map_columns(tile_cols, |t| tile::Tile::new(&fp, &planes, offset(t), offset(t + 1)).code());
+        drop(fp);
+
+        // Counts and reconstruction are combined in bitstream order.
+        let mut mi = Vec::new();
+        let mut writers = Vec::with_capacity(tile_cols);
         let mut counts = vec![[0u32; 2]; probs::NPROBS];
-        for wr in &writers {
-            wr.count(&mut counts);
+        for tile in coded {
+            for (sum, local) in counts.iter_mut().zip(&tile.counts) {
+                sum[0] += local[0];
+                sum[1] += local[1];
+            }
+            writers.push(tile.assemble(&mut planes, &mut mi, mi_cols));
         }
+        let defaults = Probs::defaults();
         let wanted = probs::plan_updates(&defaults, &counts, !key);
         let (compressed, used) = probs::compressed_header(&defaults, &wanted, lossless, !key);
-        let tiles: Vec<Vec<u8>> = writers.iter().map(|wr| wr.emit(&used)).collect();
-        drop(fp);
+        let tiles = map_columns(tile_cols, |t| writers[t].emit(&used));
+        drop(writers);
         // Loop filter: the level with the least error against the source.
         let level = if lossless || !self.cfg.loop_filter { 0 } else { choose_level(&mut planes, &mi, mi_rows, mi_cols, qidx, key) };
         lf::filter_frame(&mut planes, &mi, mi_rows, mi_cols, level);
@@ -401,8 +396,8 @@ impl Vp9Encoder {
         bw.write_bits(0, 1); // delta_q_uv_dc
         bw.write_bits(0, 1); // delta_q_uv_ac
         bw.write_bits(0, 1); // segmentation_enabled
-        if min_log2 < max_log2 {
-            bw.write_bits(0, 1); // no extra tile columns
+        for _ in min_log2..max_log2 {
+            bw.write_bits(1, 1); // reaching the maximum needs no terminating zero
         }
         bw.write_bits(0, 1); // tile_rows_log2 = 0
         bw.write_bits(compressed.len() as u32, 16);
@@ -424,11 +419,19 @@ impl Vp9Encoder {
         // State for the next frame.
         self.mvs = mi.iter().map(|m| if m.inter { m.mv } else { Mv::ZERO }).collect();
         self.reference = Some(planes);
-        self.frames += 1;
         self.since_key = if key { 1 } else { self.since_key + 1 };
         self.rc_update(key, qidx, out.len());
         EncodedFrame { data: out, key, q_idx: qidx, filter_level: level }
     }
+}
+
+/// Collect tile work in column order, independent of the order workers finish.
+fn map_columns<T: Send>(cols: usize, f: impl Fn(usize) -> T + Send + Sync) -> Vec<T> {
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+    if cols > 1 {
+        return (0..cols).into_par_iter().map(f).collect();
+    }
+    (0..cols).map(f).collect()
 }
 
 /// Try a few loop filter levels on the luma reconstruction; the one closest to the source
@@ -460,8 +463,6 @@ fn choose_level(planes: &mut [Plane; 3], mi: &[Mi], mi_rows: usize, mi_cols: usi
     }
     best.1
 }
-
-// ---------------------------------------------------------------- colour conversion
 
 /// BT.709 RGB(A) 8-bit → planar YUV 4:2:0 (limited or full range).
 pub fn rgba_to_yuv420(rgba: &[u8], w: u32, h: u32, full_range: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
