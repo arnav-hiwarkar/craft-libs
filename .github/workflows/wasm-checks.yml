@@ -6,7 +6,7 @@
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths:
       - 'crates/ai-core/**'
       - 'crates/atomic/**'
@@ -54,6 +54,7 @@ concurrency:
 
 jobs:
   wasm-stable:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Crates WASM (stable)
     timeout-minutes: 25
     runs-on: ubuntu-latest
@@ -83,6 +84,7 @@ jobs:
         run: cargo check -p craft-doc --all-features --locked --target wasm32-unknown-unknown
 
   wasm-msrv:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Format crates WASM (1.95)
     timeout-minutes: 20
     runs-on: ubuntu-latest
@@ -108,6 +110,7 @@ jobs:
           cargo check --target wasm32-unknown-unknown --locked -p craft-vectorcraft-format
 
   raster3d:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     # fmt, native clippy and the native tests run in the Workspace gate; this runs craft-raster3d's
     # wasm32 tests and the ignored test that runs the headless_scene example built as a wasm32 module.
     name: Raster3D wasm32 tests

@@ -3,7 +3,7 @@ name: Dialogs
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ['crates/dialogs/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/dialogs.yml']
   pull_request:
     paths: ['crates/dialogs/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/dialogs.yml']
@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   dialogs:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
