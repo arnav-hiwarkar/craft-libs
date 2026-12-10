@@ -8,6 +8,7 @@ use std::time::Duration;
 /// The bench adapter supplies the app, environment and queue envelope for the
 /// canonical CCA report.
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct ExportReport {
     schema: &'static str,
     /// Selected encoder and the declines that preceded it.
@@ -25,6 +26,7 @@ impl ExportReport {
 
 /// What ran and why, including eligible engines that declined the job.
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct EngineSelection {
     /// Stable identifier for the encoder that ran.
     pub encoder: String,
@@ -34,8 +36,16 @@ pub struct EngineSelection {
     pub declines: Vec<EngineDecline>,
 }
 
+impl EngineSelection {
+    /// Record the chosen encoder, why it was selected, and the preceding declines in order.
+    pub fn new(encoder: impl Into<String>, reason: impl Into<String>, declines: Vec<EngineDecline>) -> Self {
+        Self { encoder: encoder.into(), reason: reason.into(), declines }
+    }
+}
+
 /// One engine considered for the job but unable to take it.
 #[derive(Clone, Debug, Serialize)]
+#[non_exhaustive]
 pub struct EngineDecline {
     /// Stable identifier for the declined engine.
     pub engine: String,
@@ -43,8 +53,16 @@ pub struct EngineDecline {
     pub reason: String,
 }
 
+impl EngineDecline {
+    /// Record why this engine declined the job.
+    pub fn new(engine: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self { engine: engine.into(), reason: reason.into() }
+    }
+}
+
 /// Busy durations may overlap. An unmeasured stage serializes as null.
 #[derive(Clone, Debug, Default, Serialize)]
+#[non_exhaustive]
 pub struct StageTimings {
     /// Rendering.
     #[serde(serialize_with = "seconds")]
@@ -76,14 +94,11 @@ mod tests {
     #[test]
     fn v1_report_preserves_order_and_distinguishes_unknown_from_zero() -> serde_json::Result<()> {
         let report = ExportReport::new(
-            EngineSelection {
-                encoder: "software".into(),
-                reason: "available for this profile".into(),
-                declines: vec![
-                    EngineDecline { engine: "device-a".into(), reason: "profile unsupported".into() },
-                    EngineDecline { engine: "device-b".into(), reason: "device busy".into() },
-                ],
-            },
+            EngineSelection::new(
+                "software",
+                "available for this profile",
+                vec![EngineDecline::new("device-a", "profile unsupported"), EngineDecline::new("device-b", "device busy")],
+            ),
             StageTimings { write_seconds: Some(Duration::ZERO), ..StageTimings::default() },
         );
         let encoded = serde_json::to_value(report)?;

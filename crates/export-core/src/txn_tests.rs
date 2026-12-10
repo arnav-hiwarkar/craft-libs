@@ -96,6 +96,24 @@ fn unsuitable_destination_fails_before_the_encoder_runs() -> io::Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_read_only_destination_fails_before_the_encoder_runs() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new("output-read-only")?;
+    let path = dir.file("movie.mp4")?;
+    fs::write(&path, b"previous")?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+    let error = OutputTxn::file(&path, None)
+        .write(&AtomicBool::new(false), |_| -> io::Result<()> { panic!("read-only destination must fail pre-flight") })
+        .expect_err("the destination is read-only");
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(fs::read(&path)?, b"previous");
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_held_destination_fails_before_the_encoder_runs() -> io::Result<()> {
     let dir = TempDir::new("output-locked")?;
     let path = dir.file("movie.mp4")?;

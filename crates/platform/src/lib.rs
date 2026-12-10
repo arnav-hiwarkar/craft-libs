@@ -51,8 +51,6 @@ pub mod pointer;
 pub mod power;
 #[cfg(all(feature = "appearance", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod process;
-#[cfg(all(target_os = "macos", any(feature = "thread-qos", feature = "power")))]
-mod raw;
 #[cfg(feature = "screen")]
 pub mod screen;
 pub mod session;

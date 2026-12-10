@@ -8,23 +8,8 @@ rust-version.workspace = true
 repository.workspace = true
 description = "Small platform lifecycle services for the Craft suite"
 
-# The workspace lints, except that `unsafe_code` is `deny` instead of `forbid`: only `src/raw.rs` (the OS
-# calls of `thread_qos` and `power`, D38's CL-UNSAFE settlement) opts in with `allow(unsafe_code)`, and each of
-# its `unsafe` blocks carries a `// SAFETY:` comment. Keep the rest in step with `[workspace.lints]`.
-[lints.rust]
-unsafe_code = "deny"
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(craft_pdf_unicode_fixtures)"] }
-
-[lints.cargo]
-unused_workspace_dependencies = "allow"
-
-[lints.clippy]
-cognitive_complexity = "deny"
-too_many_arguments = "deny"
-wildcard_imports = "deny"
-dbg_macro = "warn"
-todo = "warn"
-undocumented_unsafe_blocks = "deny"
+[lints]
+workspace = true
 
 [features]
 default = ["watch-events"]
@@ -56,9 +41,9 @@ watch-events = ["dep:notify"]
 # `trash::move_to_trash`: a file to the system's trash (Recycle Bin, Trash) through `trash` (MIT).
 trash = ["dep:trash"]
 # `thread_qos`: a thread's scheduling class (macOS QoS, Linux nice) for a scope, restored afterwards.
-thread-qos = ["dep:libc"]
+thread-qos = ["dep:craft-appkit"]
 # `power`: on battery, low-power mode and thermal state (`PowerProbe`).
-power = ["dep:objc2", "dep:objc2-foundation", "objc2-foundation?/NSProcessInfo"]
+power = ["dep:craft-appkit", "dep:objc2", "dep:objc2-foundation", "objc2-foundation?/NSProcessInfo"]
 
 [dependencies]
 craft-theme = { workspace = true, optional = true }
@@ -111,8 +96,6 @@ rustix = { version = "1.1.6", default-features = false, features = ["std", "fs",
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# pthread_self for the native QoS wrapper.
-libc = { version = "0.2", optional = true }
 # `power`: `available!` for Low Power Mode (macOS 12+); the version the AppKit crates use.
 objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
 # The versions arboard already pulls in. `objc2-app-kit`: the pasteboard's formats and RTF, and `appearance`'s reduced-motion setting

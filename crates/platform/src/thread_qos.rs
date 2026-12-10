@@ -102,7 +102,7 @@ impl fmt::Debug for ThreadClassGuard {
 
 impl ThreadClassGuard {
     /// Saves the calling thread's priority and applies `class` until the guard drops. On error the
-    /// thread is as it was.
+    /// thread is as it was. On macOS this requires an assigned class to restore.
     pub fn enter(class: ThreadClass) -> Result<Self, QosError> {
         Self::enter_on(&Native, class)
     }
@@ -141,7 +141,7 @@ struct Native;
 #[cfg(target_os = "macos")]
 mod native {
     use super::{Backend, Native, QosError, Saved, ThreadClass};
-    use crate::raw;
+    use craft_appkit::{current_qos, set_qos_self};
 
     const QOS_CLASS_UNSPECIFIED: u32 = 0x00;
     const QOS_CLASS_USER_INITIATED: u32 = 0x19;
@@ -160,12 +160,12 @@ mod native {
 
     pub(super) fn set_class(class: ThreadClass) -> Result<(), QosError> {
         let (class, relative) = target(class);
-        raw::set_qos_self(class, relative).map_err(QosError::Refused)
+        set_qos_self(class, relative).map_err(QosError::Refused)
     }
 
     impl Backend for Native {
         fn save(&self, _class: ThreadClass) -> Result<Saved, QosError> {
-            let (class, relative) = raw::current_qos().map_err(QosError::Refused)?;
+            let (class, relative) = current_qos().map_err(QosError::Refused)?;
             // a thread with no class can't be given "no class" back
             if class == QOS_CLASS_UNSPECIFIED {
                 return Err(QosError::Unrecoverable);
@@ -179,7 +179,7 @@ mod native {
 
         fn restore(&self, saved: Saved) -> Result<(), QosError> {
             match saved {
-                Saved::Qos { class, relative } => raw::set_qos_self(class, relative).map_err(QosError::Refused),
+                Saved::Qos { class, relative } => set_qos_self(class, relative).map_err(QosError::Refused),
                 #[cfg(test)]
                 Saved::Test(_) => Err(QosError::Unsupported),
             }

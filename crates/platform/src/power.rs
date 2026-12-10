@@ -148,7 +148,7 @@ mod native {
             3 => Some(ThermalState::Critical),
             _ => None,
         };
-        PowerState { on_battery: on_battery(crate::raw::time_remaining_estimate()), low_power_mode, thermal }
+        PowerState { on_battery: on_battery(craft_appkit::time_remaining_estimate()), low_power_mode, thermal }
     }
 
     /// IOKit's estimate: `-2.0` (unlimited) on external power; `-1.0` (still estimating) or a

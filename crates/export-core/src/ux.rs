@@ -9,6 +9,7 @@ const MIN_SPAN: Duration = Duration::from_secs(1);
 
 /// The export phase being reported.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Phase {
     /// Resolving the engine and checking the destination.
     Preflight,
@@ -22,6 +23,7 @@ pub enum Phase {
 
 /// One progress update in the caller's work units.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Progress {
     /// Phase to which the counters and estimate belong.
     pub phase: Phase,

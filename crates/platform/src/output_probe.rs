@@ -16,6 +16,9 @@ pub fn check_output(path: &Path, estimated_bytes: Option<u64>) -> io::Result<()>
         Ok(meta) if !meta.is_file() => {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "export destination is not a regular file"));
         }
+        Ok(meta) if meta.permissions().readonly() => {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "export destination is read-only"));
+        }
         Ok(_) => check_existing(path)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
