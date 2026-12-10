@@ -2,6 +2,11 @@
 //! slice_segment_data() syntax (7.3.8): coding quadtree, coding unit, prediction unit, transform tree
 //! and residual coding. Reconstruction mirrors the decoding process exactly; [`FrameCoder::deblock`]
 //! applies the in-loop filter to the finished picture.
+//!
+//! The reconstruction and block state are origin-relative: `y_org` is the luma row held in row 0
+//! of `rec[0]` (chroma row `y_org / 2`, block row `y_org / 4`). A full-picture coder has
+//! `y_org = 0`; a band coder (wavefront rows coded in parallel, `wpp.rs`) holds one CTU row and the
+//! four luma lines above it. The source planes are always the full picture.
 
 use crate::hevc::encode::cabac::{BIT, CabacEncoder, Estimator, Sink};
 use crate::hevc::encode::inter::{self, PlaneRef};
@@ -62,6 +67,17 @@ struct Tb {
     nz: bool,
     off: usize,
     scan: u8,
+}
+
+/// The bottom lines of a coded CTU, published for the CTU row below when rows are coded in
+/// parallel ([`FrameCoder::edge`], [`FrameCoder::put_edge`]).
+#[cfg(feature = "threads")]
+#[derive(Default)]
+pub struct CtuEdge {
+    /// Bottom four luma / two chroma lines of the CTU, row by row, `[Y, Cb, Cr]`.
+    rec: [Vec<u16>; 3],
+    /// Bottom 4x4 block row of the CTU.
+    blk: Vec<Blk>,
 }
 
 /// Saved samples and block state of a square region.
@@ -141,6 +157,8 @@ pub struct FrameCoder<'a> {
     ref_src: Option<&'a [Vec<u16>; 3]>,
     me: Option<&'a MeRef>,
     blk: Vec<Blk>,
+    /// Luma row of the picture held in row 0 of `rec[0]` and of `blk` (multiple of 4).
+    y_org: usize,
     tbs: Vec<Tb>,
     coefs: Vec<i32>,
     pred: Vec<i16>,
@@ -196,6 +214,7 @@ impl<'a> FrameCoder<'a> {
             ref_src,
             me,
             blk: vec![Blk::default(); (w / 4) * (h / 4)],
+            y_org: 0,
             tbs: Vec::with_capacity(16),
             coefs: Vec::with_capacity(64 * 64 * 2),
             pred: vec![0; 64 * 64],
@@ -223,14 +242,27 @@ impl<'a> FrameCoder<'a> {
         }
     }
 
+    /// Index in `rec[c]` of the component-`c` sample at picture position (x, y).
+    #[inline]
+    fn at(&self, c: usize, x: usize, y: usize) -> usize {
+        if c == 0 { (y - self.y_org) * self.w + x } else { (y - self.y_org / 2) * self.cw + x }
+    }
+
+    /// Index in `blk` of the 4x4 block in block column `bx`, block row `by` of the picture.
+    #[inline]
+    fn blk_idx(&self, bx: usize, by: usize) -> usize {
+        (by - self.y_org / 4) * self.w4 + bx
+    }
+
     #[inline]
     fn blk_at(&self, x: i32, y: i32) -> &Blk {
-        &self.blk[(y as usize >> 2) * self.w4 + (x as usize >> 2)]
+        &self.blk[self.blk_idx(x as usize >> 2, y as usize >> 2)]
     }
 
     fn fill(&mut self, x: usize, y: usize, n: usize, f: impl Fn(&mut Blk)) {
         for by in (y >> 2)..((y + n) >> 2) {
-            for b in &mut self.blk[by * self.w4 + (x >> 2)..by * self.w4 + ((x + n) >> 2)] {
+            let o = self.blk_idx(x >> 2, by);
+            for b in &mut self.blk[o..o + (n >> 2)] {
                 f(b);
             }
         }
@@ -244,32 +276,36 @@ impl<'a> FrameCoder<'a> {
         for ty in (y..y + n).step_by(t) {
             for tx in (x..x + n).step_by(t) {
                 for by in ty / 4..(ty + t) / 4 {
-                    self.blk[by * self.w4 + tx / 4].flags |= E_EDGE_V;
+                    let o = self.blk_idx(tx / 4, by);
+                    self.blk[o].flags |= E_EDGE_V;
                 }
-                for b in &mut self.blk[(ty / 4) * self.w4 + tx / 4..(ty / 4) * self.w4 + (tx + t) / 4] {
+                let o = self.blk_idx(tx / 4, ty / 4);
+                for b in &mut self.blk[o..o + t / 4] {
                     b.flags |= E_EDGE_H;
                 }
             }
         }
     }
 
-    /// In-loop deblocking of the finished picture.
+    /// In-loop deblocking of the finished picture (full-picture coder only).
     pub fn deblock(&mut self) {
+        debug_assert_eq!(self.y_org, 0);
         crate::hevc::encode::deblock::deblock(&mut self.rec, &self.blk, self.w, self.h, self.slice_qp, self.bd);
     }
 
     fn snap(&self, x: usize, y: usize, n: usize) -> Snap {
         let mut planes: [Vec<u16>; 3] = Default::default();
         for (c, p) in planes.iter_mut().enumerate() {
-            let (px, py, pn, stride) = if c == 0 { (x, y, n, self.w) } else { (x / 2, y / 2, n / 2, self.cw) };
+            let (px, py, pn) = if c == 0 { (x, y, n) } else { (x / 2, y / 2, n / 2) };
             p.reserve(pn * pn);
             for r in 0..pn {
-                p.extend_from_slice(&self.rec[c][(py + r) * stride + px..][..pn]);
+                p.extend_from_slice(&self.rec[c][self.at(c, px, py + r)..][..pn]);
             }
         }
         let mut blk = Vec::with_capacity((n / 4) * (n / 4));
         for by in (y >> 2)..((y + n) >> 2) {
-            blk.extend_from_slice(&self.blk[by * self.w4 + (x >> 2)..by * self.w4 + ((x + n) >> 2)]);
+            let o = self.blk_idx(x >> 2, by);
+            blk.extend_from_slice(&self.blk[o..o + (n >> 2)]);
         }
         Snap { x, y, n, planes, blk }
     }
@@ -277,39 +313,149 @@ impl<'a> FrameCoder<'a> {
     fn restore(&mut self, s: &Snap) {
         let (x, y, n) = (s.x, s.y, s.n);
         for c in 0..3 {
-            let (px, py, pn, stride) = if c == 0 { (x, y, n, self.w) } else { (x / 2, y / 2, n / 2, self.cw) };
+            let (px, py, pn) = if c == 0 { (x, y, n) } else { (x / 2, y / 2, n / 2) };
             for r in 0..pn {
-                self.rec[c][(py + r) * stride + px..][..pn].copy_from_slice(&s.planes[c][r * pn..r * pn + pn]);
+                let o = self.at(c, px, py + r);
+                self.rec[c][o..o + pn].copy_from_slice(&s.planes[c][r * pn..r * pn + pn]);
             }
         }
         let bw = n / 4;
         for (i, by) in ((y >> 2)..((y + n) >> 2)).enumerate() {
-            self.blk[by * self.w4 + (x >> 2)..by * self.w4 + (x >> 2) + bw].copy_from_slice(&s.blk[i * bw..i * bw + bw]);
+            let o = self.blk_idx(x >> 2, by);
+            self.blk[o..o + bw].copy_from_slice(&s.blk[i * bw..i * bw + bw]);
         }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // wavefront bands
+
+    /// A band coder for wavefront rows coded in parallel: the same picture, slice and reference
+    /// inputs, with its own reconstruction, block state and scratch, sized for one CTU row and
+    /// the four luma lines above it. [`FrameCoder::start_row`] points it at a row.
+    #[cfg(feature = "threads")]
+    pub fn band(&self) -> FrameCoder<'a> {
+        let rows = (1usize << LOG2_CTB) + 4;
+        FrameCoder {
+            rec: [vec![0; self.w * rows], vec![0; self.cw * rows / 2], vec![0; self.cw * rows / 2]],
+            blk: vec![Blk::default(); self.w4 * rows / 4],
+            y_org: 0,
+            tbs: Vec::with_capacity(16),
+            coefs: Vec::with_capacity(64 * 64 * 2),
+            pred: vec![0; 64 * 64],
+            scratch: [vec![0; 32 * 32], vec![0; 32 * 32]],
+            ..*self
+        }
+    }
+
+    /// Points a band coder at CTU row `cy` and clears it, so nothing of an earlier row is left:
+    /// the lines above the row arrive through [`FrameCoder::put_edge`].
+    #[cfg(feature = "threads")]
+    pub fn start_row(&mut self, cy: usize) {
+        self.y_org = (cy << LOG2_CTB).saturating_sub(4);
+        for p in &mut self.rec {
+            p.fill(0);
+        }
+        self.blk.fill(Blk::default());
+    }
+
+    /// Picture rows `[y0, y1)` of CTU row `cy` (the last row may be shorter than a CTU).
+    #[cfg(feature = "threads")]
+    fn row_span(&self, cy: usize) -> (usize, usize) {
+        let y0 = cy << LOG2_CTB;
+        (y0, (y0 + (1 << LOG2_CTB)).min(self.h))
+    }
+
+    /// Luma columns `[x0, x1)` of CTU column `cx` (the last column may be narrower than a CTU).
+    #[cfg(feature = "threads")]
+    fn col_span(&self, cx: usize) -> (usize, usize) {
+        let x0 = cx << LOG2_CTB;
+        (x0, (x0 + (1 << LOG2_CTB)).min(self.w))
+    }
+
+    /// The bottom four luma (two chroma) lines and the bottom 4x4 block row of CTU (`cx`, `cy`),
+    /// before deblocking: everything the CTU row below reads from this CTU.
+    #[cfg(feature = "threads")]
+    pub fn edge(&self, cx: usize, cy: usize) -> CtuEdge {
+        let ((x0, x1), (_, y1)) = (self.col_span(cx), self.row_span(cy));
+        let mut e = CtuEdge::default();
+        for (c, plane) in e.rec.iter_mut().enumerate() {
+            let s = if c == 0 { 1 } else { 2 };
+            let (lines, n) = (4 / s, (x1 - x0) / s);
+            plane.reserve(lines * n);
+            for y in y1 / s - lines..y1 / s {
+                let o = self.at(c, x0 / s, y);
+                plane.extend_from_slice(&self.rec[c][o..o + n]);
+            }
+        }
+        let o = self.blk_idx(x0 / 4, y1 / 4 - 1);
+        e.blk.extend_from_slice(&self.blk[o..o + (x1 - x0) / 4]);
+        e
+    }
+
+    /// Writes [`FrameCoder::edge`]`(cx, cy)` of the row above into this band (row `cy + 1`).
+    #[cfg(feature = "threads")]
+    pub fn put_edge(&mut self, cx: usize, cy: usize, e: &CtuEdge) {
+        let ((x0, x1), (_, y1)) = (self.col_span(cx), self.row_span(cy));
+        for c in 0..3 {
+            let s = if c == 0 { 1 } else { 2 };
+            let (lines, n) = (4 / s, (x1 - x0) / s);
+            for (i, y) in (y1 / s - lines..y1 / s).enumerate() {
+                let o = self.at(c, x0 / s, y);
+                self.rec[c][o..o + n].copy_from_slice(&e.rec[c][i * n..i * n + n]);
+            }
+        }
+        let o = self.blk_idx(x0 / 4, y1 / 4 - 1);
+        self.blk[o..o + (x1 - x0) / 4].copy_from_slice(&e.blk);
+    }
+
+    /// Copies the coded CTU row `cy` of this band (samples before deblocking, block state) into
+    /// the full-picture coder `dst`.
+    #[cfg(feature = "threads")]
+    pub fn write_back(&self, dst: &mut FrameCoder<'_>, cy: usize) {
+        let (y0, y1) = self.row_span(cy);
+        for c in 0..3 {
+            let (s, stride) = if c == 0 { (1, self.w) } else { (2, self.cw) };
+            let n = (y1 - y0) / s * stride;
+            let (from, to) = (self.at(c, 0, y0 / s), dst.at(c, 0, y0 / s));
+            dst.rec[c][to..to + n].copy_from_slice(&self.rec[c][from..from + n]);
+        }
+        let n = (y1 - y0) / 4 * self.w4;
+        let (from, to) = (self.blk_idx(0, y0 / 4), dst.blk_idx(0, y0 / 4));
+        dst.blk[to..to + n].copy_from_slice(&self.blk[from..from + n]);
     }
 
     // ---------------------------------------------------------------------------------------
     // picture loop
 
-    /// Code all CTUs of the picture into `enc` (one slice); the caller flushes the encoder.
-    /// Returns the luma samples of the CUs coded by static-block reuse.
+    /// Picture size in CTUs (columns, rows).
+    pub fn ctus(&self) -> (usize, usize) {
+        (self.wctb, self.hctb)
+    }
+
+    /// Code all CTUs of the picture into `enc` (one slice, one substream); the caller flushes the
+    /// encoder. Returns the luma samples of the CUs coded by static-block reuse.
     pub fn encode(&mut self, enc: &mut CabacEncoder) -> u64 {
-        let ctb = 1usize << LOG2_CTB;
         let total = self.wctb * self.hctb;
         let mut reused = 0u64;
         for i in 0..total {
-            let (x, y) = ((i % self.wctb) * ctb, (i / self.wctb) * ctb);
-            let mut est = Estimator::new(enc.ctx);
-            let mut decs = Vec::with_capacity(64);
-            self.decide(x, y, LOG2_CTB, 0, &mut est, &mut decs);
-            let mut idx = 0;
-            self.write_cq(enc, TreeNode { x, y, log2: LOG2_CTB, depth: 0 }, &decs, &mut idx);
-            debug_assert_eq!(idx, decs.len());
-            debug_assert_eq!(est.ctx, enc.ctx);
+            reused += self.encode_ctu(i % self.wctb, i / self.wctb, enc);
             enc.terminate((i + 1 == total) as u32); // end_of_slice_segment_flag
-            reused += decs.iter().filter(|d| d.reused).map(|d| 1u64 << (2 * d.log2)).sum::<u64>();
         }
         reused
+    }
+
+    /// Decide and code CTU (`cx`, `cy`) (CTU column and row) into `enc`; the caller writes
+    /// `end_of_slice_segment_flag`. Returns the luma samples of the CUs coded by static-block reuse.
+    pub fn encode_ctu(&mut self, cx: usize, cy: usize, enc: &mut CabacEncoder) -> u64 {
+        let (x, y) = (cx << LOG2_CTB, cy << LOG2_CTB);
+        let mut est = Estimator::new(enc.ctx);
+        let mut decs = Vec::with_capacity(64);
+        self.decide(x, y, LOG2_CTB, 0, &mut est, &mut decs);
+        let mut idx = 0;
+        self.write_cq(enc, TreeNode { x, y, log2: LOG2_CTB, depth: 0 }, &decs, &mut idx);
+        debug_assert_eq!(idx, decs.len());
+        debug_assert_eq!(est.ctx, enc.ctx);
+        decs.iter().filter(|d| d.reused).map(|d| 1u64 << (2 * d.log2)).sum()
     }
 
     fn write_split<S: Sink>(&self, s: &mut S, x: usize, y: usize, depth: u32, split: bool) {
@@ -634,8 +780,9 @@ impl<'a> FrameCoder<'a> {
             let (px, py, pn, stride) = if c == 0 { (x, y, n, self.w) } else { (x / 2, y / 2, n / 2, self.cw) };
             for r in 0..pn {
                 let o = (py + r) * stride + px;
+                let ro = self.at(c, px, py + r);
                 let a = &self.src[c][o..o + pn];
-                let b = &self.rec[c][o..o + pn];
+                let b = &self.rec[c][ro..ro + pn];
                 d += a.iter().zip(b).map(|(&p, &q)| (p as i64 - q as i64).pow(2) as u64).sum::<u64>();
             }
         }
@@ -650,14 +797,16 @@ impl<'a> FrameCoder<'a> {
         if let Some(m) = intra_mode {
             let refs = self.build_refs(c, x, y, log2);
             let bd = self.bd;
-            predict_from_refs(&refs, c, m, n, bd, &mut self.rec[c][y * stride + x..], stride);
+            let o = self.at(c, x, y);
+            predict_from_refs(&refs, c, m, n, bd, &mut self.rec[c][o..], stride);
         }
         let mut scr = std::mem::take(&mut self.scratch);
         let [r, coef] = &mut scr;
         for yy in 0..n {
             let o = (y + yy) * stride + x;
+            let ro = self.at(c, x, y + yy);
             for xx in 0..n {
-                r[yy * n + xx] = self.src[c][o + xx] as i32 - self.rec[c][o + xx] as i32;
+                r[yy * n + xx] = self.src[c][o + xx] as i32 - self.rec[c][ro + xx] as i32;
             }
         }
         let intra = intra_mode.is_some();
@@ -679,7 +828,7 @@ impl<'a> FrameCoder<'a> {
             transform::inverse(d, n, dst, self.bd);
             let max = (1i32 << self.bd) - 1;
             for yy in 0..n {
-                let o = (y + yy) * stride + x;
+                let o = self.at(c, x, y + yy);
                 for xx in 0..n {
                     let v = &mut self.rec[c][o + xx];
                     *v = (*v as i32 + d[yy * n + xx]).clamp(0, max) as u16;
@@ -700,7 +849,6 @@ impl<'a> FrameCoder<'a> {
         let (x0, y0) = (x0 as i32, y0 as i32);
         let (xl, yl) = (x0 * sc, y0 * sc);
         let unit = 4 / sc as usize;
-        let stride = if c == 0 { self.w } else { self.cw };
         let mut al = [false; 129];
         let mut at = [false; 129];
         let plane = &self.rec[c];
@@ -708,7 +856,7 @@ impl<'a> FrameCoder<'a> {
         if self.zavail(xl, yl, xl - 1, yl - 1) {
             al[0] = true;
             at[0] = true;
-            let v = plane[(y0 - 1) as usize * stride + (x0 - 1) as usize];
+            let v = plane[self.at(c, (x0 - 1) as usize, (y0 - 1) as usize)];
             r.left[0] = v;
             r.top[0] = v;
         }
@@ -718,12 +866,12 @@ impl<'a> FrameCoder<'a> {
             if self.zavail(xl, yl, xl - 1, yn * sc) {
                 for i in 0..unit {
                     al[1 + k + i] = true;
-                    r.left[1 + k + i] = plane[(yn as usize + i) * stride + (x0 - 1) as usize];
+                    r.left[1 + k + i] = plane[self.at(c, (x0 - 1) as usize, yn as usize + i)];
                 }
             }
             let xn = x0 + k as i32;
             if self.zavail(xl, yl, xn * sc, yl - 1) {
-                let o = (y0 - 1) as usize * stride + xn as usize;
+                let o = self.at(c, xn as usize, (y0 - 1) as usize);
                 for i in 0..unit {
                     at[1 + k + i] = true;
                     r.top[1 + k + i] = plane[o + i];
@@ -963,7 +1111,8 @@ impl<'a> FrameCoder<'a> {
             } else {
                 inter::mc_chroma(pr, self.bd, px as i32, py as i32, mv, (pn, pn), &mut self.pred);
             }
-            inter::put_uni(&self.pred, pn, pn, self.bd, &mut self.rec[c][py * pw + px..], pw);
+            let o = self.at(c, px, py);
+            inter::put_uni(&self.pred, pn, pn, self.bd, &mut self.rec[c][o..], pw);
         }
     }
 
