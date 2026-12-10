@@ -12,7 +12,7 @@ no `unsafe`, builds for `wasm32-unknown-unknown`).
   timing info from the frame rate) and PPS, as raw NAL units (`Encoder::parameter_sets`) and as an
   `hvcC` record (ISO/IEC 14496-15 §8.3.3.1, `lengthSizeMinusOne` 3, complete VPS / SPS / PPS
   arrays, `Encoder::hvcc`).
-- **Pictures:** one slice per picture; `IDR_N_LP` every `keyint` pictures (`1` = all intra, `0` =
+- **Pictures:** one slice per picture (with wavefront rows, one substream per CTU row; see below); `IDR_N_LP` every `keyint` pictures (`1` = all intra, `0` =
   only the first), `TRAIL_R` P pictures otherwise, each referencing the previous picture (one
   short-term RPS in the SPS, `num_ref_idx_l0_active` 1, no reordering, pts = dts). Packets are
   length-prefixed (4-byte big-endian) NAL units without parameter sets.
@@ -42,6 +42,15 @@ no `unsafe`, builds for `wasm32-unknown-unknown`).
   CUs use four 32x32 TUs).
 - **Entropy coding:** CABAC (context initialisation by slice QP and init type, decision / bypass /
   terminate bins, flush), `end_of_slice_segment_flag`, byte alignment, emulation prevention.
+- **Wavefront rows (WPP):** with `EncoderConfig::wavefront` (on by default with the `threads`
+  feature) and at least two CTU rows, `entropy_coding_sync_enabled_flag` is set, each CTU row is
+  its own CABAC substream (`end_of_subset_one_bit` and byte alignment at the end of every row but
+  the last, entry points in the slice header, `hvcC` parallelismType 3), and each row starts from
+  the contexts stored after the second CTU of the row above (fresh contexts in a picture one CTU
+  wide). With the `threads` feature, up to `EncoderConfig::threads` rows are coded at once on the
+  caller's rayon pool, each at least two CTUs behind the row above; the bytes are the same for any
+  number of workers. Wavefront pictures differ slightly from non-wavefront ones, because the
+  rate-distortion decisions read the CABAC contexts, which restart at every row.
 - **In-loop filters:** the deblocking filter is on (the encoder deblocks its own reconstruction, so
   references match the decoder); SAO is disabled.
 - **Rate control:** `ConstantQp(qp)` or `Bitrate { kbps }`, a per-picture QP from a bits-x-Qstep
@@ -50,7 +59,7 @@ no `unsafe`, builds for `wasm32-unknown-unknown`).
 
 Not implemented: B pictures / reordering, multiple references, TMVP, AMP and other inter partition
 shapes, residual quadtree splits, transform skip, scaling lists, PCM, SAO, RDOQ, cu_qp_delta /
-adaptive quantisation, tiles / WPP / multiple slices, range extensions (4:2:2, 4:4:4, > 10 bits).
+adaptive quantisation, tiles / multiple slices, range extensions (4:2:2, 4:4:4, > 10 bits).
 
 ## Measurements
 
@@ -66,7 +75,9 @@ reaches 45.8 dB PSNR-Y at QP 22.
 
 - unit tests for CABAC, bitstream writer, parameter sets, transforms, intra modes, and frame coding;
 - covered: 8-bit and 10-bit, all-intra and IP, QP 0 noise (escape codes), QP 0..51, strong
-  deblocking at high QP, sizes 8x8 .. 200x136 with cropping, POC wrap, bitrate mode, `hvcC` layout.
+  deblocking at high QP, sizes 8x8 .. 200x136 with cropping, POC wrap, bitrate mode, `hvcC` layout;
+- wavefront rows: decode equals the reconstruction, the same bytes for 1 / 2 / 4 workers, one CTU
+  row or one CTU column, and ffmpeg as an oracle when it is installed.
 
 ## Specifications
 
