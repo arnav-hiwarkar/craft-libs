@@ -43,7 +43,7 @@ case "$1" in
             -p craft-video --features "$feature,threads" --example "$example"
         ;;
     sample)
-        if [[ "$mode" == -seed && "$BENCH_CHECKOUT" == "$HEAD_DIR" ]]; then
+        if [[ "$mode" == -seed && "$BENCH_CHECKOUT" -ef "$HEAD_DIR" ]]; then
             export CRAFT_VP9_BENCH_CPU_SEED=1
         fi
         args=("$BENCH_SHARED/input.yuv" 1920 1080 "$frames" "$BENCH_OUTPUT_DIR/$output")

@@ -61,7 +61,7 @@ jobs:
           - { codec: av1, runner: ubuntu-24.04, adapter: motion-native-10, video: output.ivf }
           - { codec: hevc, runner: macos-15, adapter: motion-native-2, video: output.hevc }
           - { codec: av1, runner: macos-15, adapter: footage-rav1e-10, video: output.ivf }
-    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@7d5b81b76202e7485486d7b6f8e492ad9943f68c
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@46f068fbcbfe73bb6af19c33c3211d0247674a4c
     with:
       base-sha: ${{ github.event.pull_request.head.sha }}
       head-sha: ${{ github.event.pull_request.head.sha }}
@@ -96,7 +96,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           repository: arnav-hiwarkar/craft-common-actions
-          ref: 7d5b81b76202e7485486d7b6f8e492ad9943f68c
+          ref: 46f068fbcbfe73bb6af19c33c3211d0247674a4c
           path: bench-tools
           persist-credentials: false
       - name: Check out the encoder
@@ -149,7 +149,7 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, macos-15]
         threads: [2, 10]
-    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@7d5b81b76202e7485486d7b6f8e492ad9943f68c
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@46f068fbcbfe73bb6af19c33c3211d0247674a4c
     with:
       base-sha: ${{ inputs.base-sha }}
       head-sha: ${{ inputs.head-sha }}

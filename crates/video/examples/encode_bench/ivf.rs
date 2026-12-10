@@ -1,4 +1,4 @@
-use super::{FPS, Input, Result};
+use crate::encode_bench::{FPS, Input, Result};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
