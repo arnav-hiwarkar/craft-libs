@@ -36,6 +36,13 @@ SUPERSEDED = (
     # Fork only: xc/base, the fork's trunk, is grouped like main.
     " || github.event_name == 'push' && github.ref == 'refs/heads/xc/base'"
 )
+# The runs that cancel the run in progress in their group. Fork only: an xc/base push is grouped
+# like main but never cancelled, so its run finishes and saves the caches its pull requests restore;
+# a newer push waits, and a push still pending is replaced by the next one.
+CANCELS = (
+    "github.event_name == 'pull_request'"
+    " || github.event_name == 'push' && github.ref == 'refs/heads/main'"
+)
 GROUP_SHAPE = re.compile(
     r"(?P<prefix>[A-Za-z0-9._-]+)-\$\{\{\s*\(\s*(?P<condition>[^()]+?)\s*\)\s*"
     r"&&\s*github\.ref\s*\|\|\s*github\.run_id\s*\}\}"
@@ -45,6 +52,11 @@ CANCEL_SHAPE = re.compile(r"\$\{\{\s*(?P<condition>[^{}]+?)\s*\}\}")
 
 def normal(expression):
     return re.sub(r"\s+", " ", expression).strip()
+
+
+def cancels(event_name, ref):
+    """CANCELS, evaluated."""
+    return event_name == PULL_REQUEST or (event_name == PUSH and ref == "refs/heads/main")
 
 
 def superseded(event_name, ref):
@@ -112,7 +124,7 @@ CANCELLATION = [
     ("a push to main supersedes the previous main run", other_run(PUSH, MAIN, 12), True),
     ("a release tag run is never cancelled", other_run(PUSH, TAG, 13), False),
     ("a manual run is never cancelled", other_run(DISPATCH, MAIN, 14), False),
-    ("a push to xc/base supersedes the previous xc/base run", other_run(PUSH, XC_BASE, 25), True),
+    ("a push to xc/base waits for the xc/base run in progress", other_run(PUSH, XC_BASE, 25), False),
     ("a manual run of xc/base is never cancelled", other_run(DISPATCH, XC_BASE, 26), False),
     ("the scheduled run that saves the caches is never cancelled", other_run(SCHEDULE, MAIN, 19), False),
 ]
@@ -131,7 +143,7 @@ class ConcurrencyTests(unittest.TestCase):
             raise AssertionError(f"the concurrency fields are not the documented shapes: {cls.fields}")
 
     def cancels(self, event_name, ref):
-        return superseded(event_name, ref)
+        return cancels(event_name, ref)
 
     def group(self, event_name, ref, run_id):
         return self.group_shape["prefix"] + "-" + (ref if superseded(event_name, ref) else str(run_id))
@@ -140,7 +152,7 @@ class ConcurrencyTests(unittest.TestCase):
         self.assertEqual(sorted(self.fields), ["cancel-in-progress", "group"])
         self.assertEqual(self.group_shape["prefix"], "workspace")
         self.assertEqual(normal(self.group_shape["condition"]), SUPERSEDED)
-        self.assertEqual(normal(self.cancel_shape["condition"]), SUPERSEDED)
+        self.assertEqual(normal(self.cancel_shape["condition"]), CANCELS)
 
     def test_a_scalar_concurrency_value_is_not_read_as_a_mapping(self):
         cases = {
