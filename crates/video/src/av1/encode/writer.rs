@@ -235,6 +235,7 @@ impl<'a> TileWriter<'a> {
         self.avail_l = c > 0;
         let bsize = b.bsize;
         let n4 = NUM_4X4_BLOCKS_WIDE[bsize] as usize;
+        let log2 = (n4 * 4).trailing_zeros();
         // skip
         let mut ctx = 0;
         if self.avail_u {
@@ -243,9 +244,9 @@ impl<'a> TileWriter<'a> {
         if self.avail_l {
             ctx += self.mi.skip[self.mi.idx(r, c - 1)] as usize;
         }
+        self.sw.symbol(b.skip as usize, &mut self.cdf.skip[ctx]);
         let mut y_mode = b.y_mode;
         if self.intra_only {
-            self.sw.symbol(b.skip as usize, &mut self.cdf.skip[ctx]);
             let above = if self.avail_u { self.mi.y_mode[self.mi.idx(r - 1, c)] as usize } else { DC_PRED };
             let left = if self.avail_l { self.mi.y_mode[self.mi.idx(r, c - 1)] as usize } else { DC_PRED };
             let actx = INTRA_MODE_CONTEXT[above] as usize;
@@ -253,7 +254,6 @@ impl<'a> TileWriter<'a> {
             self.sw.symbol(b.y_mode, &mut self.kf_y_mode[actx][lctx]);
             self.intra_angle_and_uv(b);
         } else {
-            self.sw.symbol(b.skip as usize, &mut self.cdf.skip[ctx]);
             // is_inter
             let left = if self.avail_l { self.mi.ref_frame[self.mi.idx(r, c - 1)] } else { [INTRA_FRAME as i8, -1] };
             let above = if self.avail_u { self.mi.ref_frame[self.mi.idx(r - 1, c)] } else { [INTRA_FRAME as i8, -1] };
@@ -302,7 +302,6 @@ impl<'a> TileWriter<'a> {
                 }
             }
         } else {
-            let log2 = (n4 * 4).trailing_zeros();
             debug_assert!(log2 <= 5, "64x64 blocks are coded as skip blocks");
             for plane in 0..3 {
                 let s = (plane > 0) as u32;
@@ -318,7 +317,6 @@ impl<'a> TileWriter<'a> {
             }
         }
         // LoopfilterTxSizes: one transform block per plane
-        let log2 = (n4 * 4).trailing_zeros();
         let stride = self.g.mi_cols + 32;
         for plane in 0..3 {
             let s = (plane > 0) as usize;
@@ -737,7 +735,6 @@ impl<'a> TileWriter<'a> {
         for idx in 0..num_nearest {
             self.mvs.weight_stack[idx] += REF_CAT_LEVEL as u32;
         }
-        self.mvs.zero_mv_context = 0;
         // use_ref_frame_mvs = 0: no temporal candidates
         self.scan_point(-1, -1);
         if self.mvs.found_match {
@@ -911,8 +908,7 @@ impl<'a> TileWriter<'a> {
                 }
                 let k = self.mi.idx(mv_row as usize, mv_col as usize);
                 // add_extra_mv_candidate( ) (no sign bias: a single forward reference)
-                let rfs = self.mi.ref_frame[k];
-                for &cand_ref in rfs.iter().take(2) {
+                for cand_ref in self.mi.ref_frame[k] {
                     if cand_ref > INTRA_FRAME as i8 {
                         let cand = self.mi.mv[k];
                         let n = self.mvs.num_mv_found;
