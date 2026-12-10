@@ -2,7 +2,7 @@ name: Shared video
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   pull_request:
     paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
@@ -39,6 +39,11 @@ jobs:
           toolchain: "1.95"
           components: clippy
           targets: wasm32-unknown-unknown
+      - uses: step-security/rust-cache@v2.9.3
+        with:
+          key: video
+          # Fork only: seed the cache for PRs into xc/base.
+          save-if: ${{ github.ref == 'refs/heads/xc/base' }}
       # Each feature on its own, so code that needs another feature fails here.
       - name: Clippy, each feature alone
         run: |
@@ -67,6 +72,11 @@ jobs:
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: "1.95"
+      - uses: step-security/rust-cache@v2.9.3
+        with:
+          key: video
+          # Fork only: seed the cache for PRs into xc/base.
+          save-if: ${{ github.ref == 'refs/heads/xc/base' }}
       - name: Install ffmpeg
         run: |
           sudo rm -f /var/lib/man-db/auto-update

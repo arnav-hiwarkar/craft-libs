@@ -218,6 +218,12 @@ fn shaders_write_no_value_wgsl_cannot_read() {
 // The GPU half: the passes against the CPU reference. A machine without a graphics adapter skips
 // these comparisons and says so on stderr.
 
+/// Whether a missing adapter fails the test instead of skipping it: `CRAFT_GPU_REQUIRED=1`, which
+/// the Linux gate sets, so a runner that lost its Vulkan driver cannot pass by skipping.
+fn gpu_required() -> bool {
+    std::env::var_os("CRAFT_GPU_REQUIRED").is_some_and(|v| v == "1")
+}
+
 pub(crate) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     device_with(|l| l)
 }
@@ -226,6 +232,7 @@ pub(crate) fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 pub(crate) fn device_with(limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+        assert!(!gpu_required(), "no graphics adapter, and CRAFT_GPU_REQUIRED=1");
         eprintln!("no graphics adapter: the GPU half of this test is skipped");
         return None;
     };
@@ -233,6 +240,7 @@ pub(crate) fn device_with(limits: impl FnOnce(wgpu::Limits) -> wgpu::Limits) -> 
     match pollster::block_on(adapter.request_device(&desc)) {
         Ok(d) => Some(d),
         Err(e) => {
+            assert!(!gpu_required(), "the graphics adapter did not open ({e}), and CRAFT_GPU_REQUIRED=1");
             eprintln!("the graphics adapter did not open ({e}): the GPU half of this test is skipped");
             None
         }
