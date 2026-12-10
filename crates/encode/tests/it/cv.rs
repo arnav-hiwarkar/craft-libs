@@ -283,3 +283,21 @@ fn a_bad_vp9_stride_is_an_invalid_frame() {
         assert!(matches!(engine.submit(frame, 0, &FrameHints::default()), Err(EncodeError::InvalidFrame(_))));
     }
 }
+
+#[test]
+fn a_huge_vp9_session_refuses_a_short_plane_before_allocating() {
+    let mut engine = registry().open(&EncodeRequest::new(CodecId::Vp9, 65_536, 65_536, (30, 1), RateMode::Cq(70.0))).unwrap().engine;
+    let frame = InputFrame::I420 { y: &[], u: &[], v: &[], y_stride: 65_536, uv_stride: 32_768 };
+    assert!(matches!(engine.submit(frame, 0, &FrameHints::default()), Err(EncodeError::InvalidFrame(_))));
+}
+
+#[test]
+fn an_engine_without_reorder_reports_no_media_start_for_negative_times() {
+    let mut engine = registry().open(&request(CodecId::Av1, RateMode::Cq(120.0))).unwrap().engine;
+    for (i, pts) in [i64::MIN, i64::MIN + 1].into_iter().enumerate() {
+        let p = picture(i);
+        engine.submit(input(&p), pts, &FrameHints::default()).unwrap();
+    }
+    engine.finish().unwrap();
+    assert_eq!(engine.media_start(), None);
+}

@@ -110,6 +110,7 @@ impl EngineFactory for Cv {
             kind,
             queue: VecDeque::new(),
             finished: false,
+            first_pts: None,
             first_dts: None,
             #[cfg(any(feature = "hevc", feature = "av1"))]
             wide: Vec::new(),
@@ -226,6 +227,8 @@ struct CvEngine {
     finished: bool,
     /// The decode time of the first packet out.
     first_dts: Option<i64>,
+    /// The presentation time of the first picture in.
+    first_pts: Option<i64>,
     /// 8-bit input widened for the 16-bit encoders.
     #[cfg(any(feature = "hevc", feature = "av1"))]
     wide: Vec<u16>,
@@ -255,13 +258,20 @@ fn planes16<'a>(frame: &InputFrame<'a>, bit_depth: u8, buf: &'a mut Vec<u16>) ->
 #[cfg(feature = "vp9")]
 fn packed(plane: &[u8], stride: usize, w: usize, h: usize) -> Result<Vec<u8>, EncodeError> {
     let short = || EncodeError::InvalidFrame("a plane is shorter than its stride and size".into());
+    if w == 0 {
+        return Ok(Vec::new());
+    }
     if stride < w {
         return Err(EncodeError::InvalidFrame(format!("stride {stride} is below the width {w}")));
     }
+    // The last row must end inside the plane before anything is allocated.
+    let end = h.checked_sub(1).map_or(Some(0), |last| last.checked_mul(stride).and_then(|start| start.checked_add(w)));
+    if end.is_none_or(|end| end > plane.len()) {
+        return Err(short());
+    }
     let mut out = Vec::with_capacity(w * h);
-    for row in 0..h {
-        let start = row.checked_mul(stride).ok_or_else(short)?;
-        out.extend_from_slice(plane.get(start..start.checked_add(w).ok_or_else(short)?).ok_or_else(short)?);
+    for row in plane.chunks(stride).take(h) {
+        out.extend_from_slice(&row[..w]);
     }
     Ok(out)
 }
@@ -330,6 +340,9 @@ impl Engine for CvEngine {
                 self.queue.push_back(Packet { data: f.data, pts, dts: pts, keyframe: f.key });
             }
         }
+        if self.first_pts.is_none() {
+            self.first_pts = Some(pts);
+        }
         self.note_first_dts();
         Ok(())
     }
@@ -379,6 +392,10 @@ impl Engine for CvEngine {
     }
 
     fn media_start(&self) -> Option<i64> {
-        self.first_dts.filter(|&dts| dts < 0).map(|dts| -dts)
+        // Only reorder moves decode times before presentation times.
+        if self.delay() == 0 {
+            return None;
+        }
+        self.first_pts.zip(self.first_dts).and_then(|(pts, dts)| pts.checked_sub(dts)).filter(|&offset| offset > 0)
     }
 }
