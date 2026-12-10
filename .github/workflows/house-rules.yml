@@ -2,7 +2,7 @@ name: House rules
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths:
       - AGENTS.md
       - CLAUDE.md
@@ -19,10 +19,11 @@ permissions:
 
 concurrency:
   group: house-rules-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 jobs:
   house-rules:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     uses: storytold/craft-common-actions/.github/workflows/house-rules.yml@main
     with:
       rust: true

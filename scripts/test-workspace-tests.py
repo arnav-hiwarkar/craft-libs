@@ -27,6 +27,8 @@ LINT_SOURCE = """
 if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-concurrency.py
   python3 scripts/test-workspace-tests.py
+  python3 scripts/check-test-binaries.py
+  python3 -I scripts/test-check-test-binaries.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then
@@ -378,12 +380,15 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_workflow_stays_shared_and_keeps_platform_gates(self):
         source = WORKFLOW.read_text()
-        self.assertIn("uses: storytold/craft-common-actions/.github/workflows/gate.yml@main", source)
+        # Fork only: the CCA fork's gate.yml (cache-save-ref).
+        self.assertIn("uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base", source)
         self.assertIn('os: \'["ubuntu-latest"]\'', source)
         self.assertIn('os: \'["windows-latest","macos-latest"]\'', source)
         self.assertIn("if: needs.platforms.outputs.platform == 'true'", source)
-        # Pull requests run Linux only, unless labelled full-ci; every other event runs every leg.
+        # Pull requests run Linux only, unless labelled full-ci; every other event runs every leg,
+        # except (fork only) a push to xc/base, the fork's trunk.
         self.assertIn("&& (github.event_name != 'pull_request'"
+                      " && !(github.event_name == 'push' && github.ref == 'refs/heads/xc/base')"
                       " || contains(github.event.pull_request.labels.*.name, 'full-ci'))", source)
         # Every leg reads the test selection of the platforms job.
         self.assertIn("  native:\n    name: Workspace\n    needs: platforms\n", source)

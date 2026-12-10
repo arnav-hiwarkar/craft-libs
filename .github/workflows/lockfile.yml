@@ -6,14 +6,14 @@ name: Lockfile
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
   workflow_dispatch:
 
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
   # it supersedes; manual runs get a group of their own and always finish.
-  group: lockfile-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  group: lockfile-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xc/base')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}  # Fork only: xc/base runs finish.
 
 permissions:
   contents: read
@@ -23,6 +23,7 @@ env:
 
 jobs:
   lockfile:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Lockfile is in sync
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -30,7 +31,15 @@ jobs:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          # Checkout, GitHub API verification, and the pinned gh extension release asset.
+          allowed-endpoints: >
+            *.amazontrust.com:80
+            esm.ubuntu.com:443
+            motd.ubuntu.com:443
+            github.com:443
+            api.github.com:443
+            release-assets.githubusercontent.com:443
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false

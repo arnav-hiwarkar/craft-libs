@@ -53,6 +53,13 @@ fail-fast = false
 slow-timeout = { period = "60s" }
 failure-output = "immediate-final"
 
+# The gate's JUnit (target/nextest/ci/junit.xml), which workspace.yml uploads from a pull request's
+# unsharded Linux leg: a test that passed only on its retry (NEXTEST_RETRIES, set on pull requests)
+# shows as `flakyFailure`, so the flaky-report job records it. Each nextest call of a leg rewrites
+# it; the gate logs' FLAKY lines are the full record.
+[profile.ci.junit]
+path = "junit.xml"
+
 # Slowest tests first (priority runs higher values earlier), so the longest ones start at the
 # beginning of the run instead of holding the tail. Every test that took over 30 s in the gate's
 # run on next (run 44318177438, Linux); the first tier is the one over 60 s.

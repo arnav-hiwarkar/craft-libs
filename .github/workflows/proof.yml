@@ -2,7 +2,7 @@ name: Proofing
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
   pull_request:
     paths: ["crates/proof/**", "Cargo.toml", "Cargo.lock", "craft-i18n.rev", ".github/workflows/proof.yml"]
@@ -15,10 +15,11 @@ concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
   group: craft-proof-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 jobs:
   check:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 20
     # fmt, and clippy and the tests without Language data, run in the Workspace gate on every OS.
     name: Proofing with Language data, WASM

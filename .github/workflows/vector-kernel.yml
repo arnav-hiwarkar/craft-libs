@@ -3,7 +3,7 @@ name: Vector kernel
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
   pull_request:
     paths: ['crates/geom/**', 'crates/pathops/**', 'crates/trace/**', 'crates/testkit/**', 'vendor/linesweeper/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vector-kernel.yml']
@@ -15,12 +15,13 @@ concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
   group: vector-kernel-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 # The Workspace gate runs the ordinary kernel tests. Here, the PathOps integration properties
 # that read PROPTEST_CASES get a deeper run, and the kernel is built for wasm32.
 jobs:
   proptests:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Kernel proptests at depth
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -30,6 +31,8 @@ jobs:
         with:
           egress-policy: audit
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: step-security/dtolnay-rust-toolchain@v1.0.0
         with:
           toolchain: stable
@@ -45,12 +48,20 @@ jobs:
           PROPTEST_CASES: "1024"
 
   wasm:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Kernel WASM
     timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Harden runner
+        uses: step-security/harden-runner@v2.24.0
         with:
+          egress-policy: audit
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: step-security/dtolnay-rust-toolchain@v1.0.0
+        with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
       - run: cargo check --locked -p craft-geom -p craft-pathops -p craft-trace --target wasm32-unknown-unknown

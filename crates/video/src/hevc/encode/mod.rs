@@ -326,8 +326,9 @@ impl Encoder {
 
     /// In P pictures, code a block whose source samples equal the previous picture's as a
     /// zero-motion skip (a copy of the previous reconstruction), without searching other modes.
-    /// On by default; off, every block goes through the full mode search. Takes effect from the
-    /// picture after the next one (the previous source is kept only while it is on).
+    /// On by default; off, every block goes through the full mode search. Turning it off applies
+    /// from the next picture; after turning it on, reuse starts one picture later (the previous
+    /// source is kept only while it is on).
     pub fn set_static_skip(&mut self, on: bool) {
         self.static_skip = on;
     }
