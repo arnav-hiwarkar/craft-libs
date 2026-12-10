@@ -93,14 +93,14 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - name: Check out the pinned gate
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           repository: arnav-hiwarkar/craft-common-actions
           ref: 7d5b81b76202e7485486d7b6f8e492ad9943f68c
           path: bench-tools
           persist-credentials: false
       - name: Check out the encoder
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: codec
@@ -136,7 +136,7 @@ jobs:
           PY
       - name: Upload observations and verdict
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: codec-bench-seed-${{ matrix.runner }}
           path: ${{ runner.temp }}/bench-evidence
