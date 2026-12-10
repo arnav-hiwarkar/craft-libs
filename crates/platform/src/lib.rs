@@ -38,6 +38,8 @@ pub mod open;
 #[cfg(test)]
 mod open_tests;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod output_probe;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod owner_only;
 pub mod pacer;
 #[cfg(test)]
@@ -45,8 +47,12 @@ mod pacer_tests;
 pub mod pacing;
 #[cfg(feature = "pointer")]
 pub mod pointer;
+#[cfg(all(feature = "power", not(target_arch = "wasm32")))]
+pub mod power;
 #[cfg(all(feature = "appearance", unix, not(target_os = "macos"), not(target_arch = "wasm32")))]
 mod process;
+#[cfg(all(target_os = "macos", any(feature = "thread-qos", feature = "power")))]
+mod raw;
 #[cfg(feature = "screen")]
 pub mod screen;
 pub mod session;
@@ -56,6 +62,8 @@ mod session_tests;
 pub mod temp;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod temp_tests;
+#[cfg(feature = "thread-qos")]
+pub mod thread_qos;
 #[cfg(feature = "trash")]
 pub mod trash;
 #[cfg(feature = "usage")]
