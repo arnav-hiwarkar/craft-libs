@@ -237,8 +237,6 @@ fn sad_n<const N: usize>(a: &[u8], sa: usize, b: &[u8], sb: usize) -> u32 {
     acc.iter().map(|&v| v as u32).sum()
 }
 
-// ---------------------------------------------------------------- the tile
-
 /// Per-frame coding parameters shared by the tiles.
 pub struct FrameParams<'a> {
     pub key: bool,
@@ -289,7 +287,6 @@ impl<'a> Tile<'a> {
         }
     }
 
-    /// Code the tile's superblocks.
     pub fn code(&mut self) {
         for r in (0..self.f.mi_rows).step_by(8) {
             for p in 0..3 {
@@ -376,8 +373,6 @@ impl<'a> Tile<'a> {
         self.partition(r + half, c, sub);
         self.partition(r + half, c + half, sub);
     }
-
-    // ------------------------------------------------------------ intra (key frames)
 
     fn intra_block(&mut self, r: usize, c: usize) {
         let avail_u = r > 0;
@@ -543,8 +538,6 @@ impl<'a> Tile<'a> {
             c += 1;
         }
     }
-
-    // ------------------------------------------------------------ inter
 
     fn is_inside(&self, r: i32, c: i32) -> bool {
         r >= 0 && (r as usize) < self.f.mi_rows && c >= self.col_start as i32 && (c as usize) < self.col_end
@@ -838,7 +831,6 @@ impl<'a> Tile<'a> {
             }
         }
         let skip = !any;
-        // Mode info.
         let avail_u = r > 0;
         let avail_l = c > self.col_start;
         let above = avail_u.then(|| self.mi_at(r - 1, c));

@@ -152,7 +152,6 @@ pub struct Vp9Encoder {
     cfg: EncoderConfig,
     base_qidx: u8,
     lossless: bool,
-    frames: u64,
     since_key: u32,
     /// The reconstruction of the last frame (the LAST reference): planes at their strides.
     reference: Option<[Plane; 3]>,
@@ -177,7 +176,6 @@ impl Vp9Encoder {
             cfg,
             base_qidx,
             lossless,
-            frames: 0,
             since_key: 0,
             reference: None,
             mvs: vec![],
@@ -424,7 +422,6 @@ impl Vp9Encoder {
         // State for the next frame.
         self.mvs = mi.iter().map(|m| if m.inter { m.mv } else { Mv::ZERO }).collect();
         self.reference = Some(planes);
-        self.frames += 1;
         self.since_key = if key { 1 } else { self.since_key + 1 };
         self.rc_update(key, qidx, out.len());
         EncodedFrame { data: out, key, q_idx: qidx, filter_level: level }
@@ -460,8 +457,6 @@ fn choose_level(planes: &mut [Plane; 3], mi: &[Mi], mi_rows: usize, mi_cols: usi
     }
     best.1
 }
-
-// ---------------------------------------------------------------- colour conversion
 
 /// BT.709 RGB(A) 8-bit → planar YUV 4:2:0 (limited or full range).
 pub fn rgba_to_yuv420(rgba: &[u8], w: u32, h: u32, full_range: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
