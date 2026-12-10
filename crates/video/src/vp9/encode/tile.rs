@@ -114,12 +114,13 @@ fn levels_cost(levels: &[i32; 16], eob: usize) -> u32 {
 }
 
 /// Intra prediction (8.5.1) of a square block for DC / V / H / TM.
-fn predict_intra(p: &Plane, x: usize, y: usize, log2: usize, mode: u8, edges: IntraEdges) -> [i32; 64] {
+fn predict_intra(p: &TilePlane<'_>, x: usize, y: usize, log2: usize, mode: u8, edges: IntraEdges) -> [i32; 64] {
     let IntraEdges { left: have_left, above: have_above } = edges;
     let size = 1usize << log2;
     let base = 128i32;
     let buf = &p.rec;
-    let w = p.w;
+    let w = p.stride;
+    // The supported modes use only the samples directly above the block.
     let mut above = [0i32; 8];
     let mut left = [0i32; 8];
     if have_above {
@@ -254,13 +255,57 @@ pub struct FrameParams<'a> {
     pub lambda_sse: f64,
 }
 
-pub struct Tile<'a> {
-    pub f: &'a FrameParams<'a>,
-    pub w: Writer,
-    pub planes: &'a mut [Plane; 3],
-    pub mi: &'a mut [Mi],
-    pub col_start: usize,
-    pub col_end: usize,
+/// The input is a view of the immutable frame source. The reconstruction is a packed,
+/// superblock-padded strip, with its own stride.
+struct TilePlane<'a> {
+    src: &'a [u8],
+    src_stride: usize,
+    rec: Vec<u8>,
+    stride: usize,
+    max_x: usize,
+    max_y: usize,
+}
+
+pub(super) struct CodedTile {
+    col_start: usize,
+    mi_stride: usize,
+    mi: Vec<Mi>,
+    rec: [(Vec<u8>, usize); 3],
+    writer: Writer,
+    pub(super) counts: Vec<[u32; 2]>,
+}
+
+impl CodedTile {
+    pub(super) fn assemble(self, planes: &mut [Plane; 3], mi: &mut Vec<Mi>, mi_cols: usize) -> Writer {
+        put_strip(mi, mi_cols, self.col_start, self.mi, self.mi_stride);
+        for (p, (plane, (strip, stride))) in planes.iter_mut().zip(self.rec).enumerate() {
+            let x = (self.col_start * 8) >> usize::from(p > 0);
+            put_strip(&mut plane.rec, plane.w, x, strip, stride);
+        }
+        self.writer
+    }
+}
+
+fn put_strip<T: Copy + Default>(frame: &mut Vec<T>, width: usize, x: usize, strip: Vec<T>, stride: usize) {
+    if stride == width {
+        // A single tile already has the frame stride.
+        *frame = strip;
+        return;
+    }
+    frame.resize(width * (strip.len() / stride), T::default());
+    for (row, samples) in frame.chunks_exact_mut(width).zip(strip.chunks_exact(stride)) {
+        row[x..x + stride].copy_from_slice(samples);
+    }
+}
+
+pub(super) struct Tile<'a> {
+    f: &'a FrameParams<'a>,
+    w: Writer,
+    planes: [TilePlane<'a>; 3],
+    mi: Vec<Mi>,
+    col_start: usize,
+    col_end: usize,
+    mi_stride: usize,
     above_nz: [Vec<u8>; 3],
     left_nz: [Vec<u8>; 3],
     above_part: Vec<u8>,
@@ -270,24 +315,40 @@ pub struct Tile<'a> {
 }
 
 impl<'a> Tile<'a> {
-    pub fn new(f: &'a FrameParams<'a>, planes: &'a mut [Plane; 3], mi: &'a mut [Mi], col_start: usize, col_end: usize) -> Tile<'a> {
-        let n = f.mi_cols * 2 + 16;
+    pub(super) fn new(f: &'a FrameParams<'a>, planes: &'a [Plane; 3], col_start: usize, col_end: usize) -> Tile<'a> {
+        let mi_stride = col_end - col_start;
+        // Interior tile boundaries are superblock aligned. Only the last strip can need padding.
+        let padded_cols = mi_stride.next_multiple_of(8);
+        let planes = std::array::from_fn(|p| {
+            let frame = &planes[p];
+            let samples_per_mi = if p == 0 { 8 } else { 4 };
+            let stride = padded_cols * samples_per_mi;
+            TilePlane {
+                src: &frame.src[col_start * samples_per_mi..],
+                src_stride: frame.w,
+                rec: vec![0; stride * (frame.src.len() / frame.w)],
+                stride,
+                max_x: mi_stride * samples_per_mi - 1,
+                max_y: f.mi_rows * samples_per_mi - 1,
+            }
+        });
         Tile {
             f,
             w: Writer::default(),
             planes,
-            mi,
+            mi: vec![Mi::default(); mi_stride * f.mi_rows],
             col_start,
             col_end,
-            above_nz: [vec![0; n], vec![0; n], vec![0; n]],
+            mi_stride,
+            above_nz: std::array::from_fn(|p| vec![0; (padded_cols * 2) >> usize::from(p > 0)]),
             left_nz: [vec![0; 16], vec![0; 16], vec![0; 16]],
-            above_part: vec![0; f.mi_cols + 8],
+            above_part: vec![0; padded_cols],
             left_part: vec![0; 8],
             pending: [(usize::MAX, 0, Mv::ZERO); 4],
         }
     }
 
-    pub fn code(&mut self) {
+    pub(super) fn code(mut self) -> CodedTile {
         for r in (0..self.f.mi_rows).step_by(8) {
             for p in 0..3 {
                 self.left_nz[p].fill(0);
@@ -297,17 +358,27 @@ impl<'a> Tile<'a> {
                 self.partition(r, c, 12);
             }
         }
+        let mut counts = vec![[0; 2]; probs::NPROBS];
+        self.w.count(&mut counts);
+        CodedTile {
+            col_start: self.col_start,
+            mi_stride: self.mi_stride,
+            mi: self.mi,
+            rec: self.planes.map(|p| (p.rec, p.stride)),
+            writer: self.w,
+            counts,
+        }
     }
 
     fn mi_at(&self, r: usize, c: usize) -> Mi {
-        self.mi[r * self.f.mi_cols + c]
+        self.mi[r * self.mi_stride + (c - self.col_start)]
     }
 
     fn set_mi(&mut self, r: usize, c: usize, n8: usize, m: Mi) {
         for dr in 0..n8 {
             for dc in 0..n8 {
-                if r + dr < self.f.mi_rows && c + dc < self.f.mi_cols {
-                    self.mi[(r + dr) * self.f.mi_cols + c + dc] = m;
+                if r + dr < self.f.mi_rows && c + dc < self.col_end {
+                    self.mi[(r + dr) * self.mi_stride + (c - self.col_start) + dc] = m;
                 }
             }
         }
@@ -324,10 +395,11 @@ impl<'a> Tile<'a> {
         let has_cols = (c + half) < mi_cols;
         let bsl = [0usize, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3][bsize as usize];
         let boffset = 3 - bsl;
+        let local_c = c - self.col_start;
         let mut above = 0u8;
         let mut left = 0u8;
         for i in 0..num8 {
-            above |= self.above_part[c + i];
+            above |= self.above_part[local_c + i];
             left |= self.left_part[(r & 7) + i];
         }
         let ctx = bsl * 4 + (((left >> boffset) & 1) as usize) * 2 + ((above >> boffset) & 1) as usize;
@@ -342,7 +414,7 @@ impl<'a> Tile<'a> {
                 let mv = mv.unwrap_or_else(|| self.search(r, c, BLOCK_8X8).0);
                 self.inter_block(r, c, BLOCK_8X8, mv);
             }
-            self.above_part[c] = 15 >> 1;
+            self.above_part[local_c] = 15 >> 1;
             self.left_part[r & 7] = 15 >> 1;
             return;
         }
@@ -351,7 +423,7 @@ impl<'a> Tile<'a> {
                 self.w.put(false, prob(0)); // PARTITION_NONE
                 self.inter_block(r, c, BLOCK_16X16, mv);
                 for i in 0..2 {
-                    self.above_part[c + i] = 15 >> 2;
+                    self.above_part[local_c + i] = 15 >> 2;
                     self.left_part[(r & 7) + i] = 15 >> 2;
                 }
                 return;
@@ -376,12 +448,13 @@ impl<'a> Tile<'a> {
 
     fn intra_block(&mut self, r: usize, c: usize) {
         let avail_u = r > 0;
-        let avail_l = c > self.col_start;
-        let y_mode = self.choose_intra(0, c * 8, r * 8, 3, IntraEdges { left: avail_l, above: avail_u });
+        let local_c = c - self.col_start;
+        let avail_l = local_c > 0;
+        let y_mode = self.choose_intra(0, local_c * 8, r * 8, 3, IntraEdges { left: avail_l, above: avail_u });
         let uv_mode = {
             let mut best = (i64::MAX, DC_PRED);
             for m in MODES {
-                let cost: i64 = (1..3).map(|p| self.intra_cost(p, c * 4, r * 4, 2, m, IntraEdges { left: avail_l, above: avail_u })).sum();
+                let cost: i64 = (1..3).map(|p| self.intra_cost(p, local_c * 4, r * 4, 2, m, IntraEdges { left: avail_l, above: avail_u })).sum();
                 if cost < best.0 {
                     best = (cost, m);
                 }
@@ -400,10 +473,10 @@ impl<'a> Tile<'a> {
         // Residual: luma 2×2 transform blocks, then one 4×4 block per chroma plane.
         for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
             let tx = if self.f.quant.lossless { DCT_DCT } else { mode_tx_type(y_mode) };
-            self.intra_tx(0, c * 8 + dx * 4, r * 8 + dy * 4, y_mode, tx, IntraEdges { left: avail_l || dx > 0, above: avail_u || dy > 0 });
+            self.intra_tx(0, local_c * 8 + dx * 4, r * 8 + dy * 4, y_mode, tx, IntraEdges { left: avail_l || dx > 0, above: avail_u || dy > 0 });
         }
         for p in 1..3 {
-            self.intra_tx(p, c * 4, r * 4, uv_mode, DCT_DCT, IntraEdges { left: avail_l, above: avail_u });
+            self.intra_tx(p, local_c * 4, r * 4, uv_mode, DCT_DCT, IntraEdges { left: avail_l, above: avail_u });
         }
     }
 
@@ -414,7 +487,7 @@ impl<'a> Tile<'a> {
         let mut s = 0i64;
         for i in 0..size {
             for j in 0..size {
-                s += (p.src[(y + i) * p.w + x + j] as i32 - pred[i * size + j]).abs() as i64;
+                s += (p.src[(y + i) * p.src_stride + x + j] as i32 - pred[i * size + j]).abs() as i64;
             }
         }
         s
@@ -433,21 +506,14 @@ impl<'a> Tile<'a> {
 
     fn intra_tx(&mut self, plane: usize, x: usize, y: usize, mode: u8, tx_type: u8, edges: IntraEdges) {
         let ss = (plane > 0) as usize;
-        let max_x = (self.f.mi_cols * 8) >> ss;
-        let max_y = (self.f.mi_rows * 8) >> ss;
         let (x4, y4) = (x >> 2, y >> 2);
         let ly = y4 & (15 >> ss);
-        if x >= max_x || y >= max_y {
-            self.above_nz[plane][x4] = 0;
-            self.left_nz[plane][ly] = 0;
-            return;
-        }
         let p = &self.planes[plane];
         let pred = predict_intra(p, x, y, 2, mode, edges);
         let mut res = [0i32; 16];
         for i in 0..4 {
             for j in 0..4 {
-                res[i * 4 + j] = p.src[(y + i) * p.w + x + j] as i32 - pred[i * 4 + j];
+                res[i * 4 + j] = p.src[(y + i) * p.src_stride + x + j] as i32 - pred[i * 4 + j];
             }
         }
         let q = Quant { round_dc: 0.5, round_ac: 0.38, ..self.f.quant };
@@ -459,7 +525,7 @@ impl<'a> Tile<'a> {
         let p = &mut self.planes[plane];
         for i in 0..4 {
             for j in 0..4 {
-                p.rec[(y + i) * p.w + x + j] = (pred[i * 4 + j] + resid[i * 4 + j]).clamp(0, 255) as u8;
+                p.rec[(y + i) * p.stride + x + j] = (pred[i * 4 + j] + resid[i * 4 + j]).clamp(0, 255) as u8;
             }
         }
         let nz = (eob > 0) as u8;
@@ -606,17 +672,18 @@ impl<'a> Tile<'a> {
     /// SAD of the luma prediction at `mv` against the source.
     fn sad(&self, r: usize, c: usize, n: usize, mv: Mv) -> u32 {
         let p = &self.planes[0];
+        let local_x = (c - self.col_start) * 8;
         let (x16, y16) = (((c * 8) << 4) as i32 + 2 * mv.col, ((r * 8) << 4) as i32 + 2 * mv.row);
         let mut s = 0u32;
         if let Some((pl, o, st)) = self.f.phases.as_ref().and_then(|ph| ph.block(x16, y16, n)) {
-            let a = &p.src[(r * 8) * p.w + c * 8..];
+            let a = &p.src[(r * 8) * p.src_stride + local_x..];
             let b = &pl[o..];
             return match n {
-                8 => sad_n::<8>(a, p.w, b, st),
-                16 => sad_n::<16>(a, p.w, b, st),
+                8 => sad_n::<8>(a, p.src_stride, b, st),
+                16 => sad_n::<16>(a, p.src_stride, b, st),
                 _ => {
                     for i in 0..n {
-                        s += a[i * p.w..][..n].iter().zip(&b[i * st..][..n]).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>();
+                        s += a[i * p.src_stride..][..n].iter().zip(&b[i * st..][..n]).map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>();
                     }
                     s
                 }
@@ -627,7 +694,7 @@ impl<'a> Tile<'a> {
         let mut pred = [0u8; 256];
         predict(&refs[0], x16, y16, n, n, &mut pred);
         for i in 0..n {
-            let a = &p.src[(r * 8 + i) * p.w + c * 8..][..n];
+            let a = &p.src[(r * 8 + i) * p.src_stride + local_x..][..n];
             s += a.iter().zip(&pred[i * n..i * n + n]).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs()).sum::<u32>();
         }
         s
@@ -779,16 +846,19 @@ impl<'a> Tile<'a> {
         let mode = mode.0;
         // Prediction of every plane (written straight into the reconstruction).
         let Some(refs) = self.f.refs.as_ref() else { return };
+        let local_c = c - self.col_start;
         for plane in 0..3 {
             let ch = plane > 0;
             let (row16, col16) = clamp_for_plane(mv, r, c, n8, mi_rows, mi_cols, ch);
             let bn = if ch { n / 2 } else { n };
-            let (bx, by) = if ch { (c * 4, r * 4) } else { (c * 8, r * 8) };
+            let samples_per_mi = if ch { 4 } else { 8 };
+            let (bx, by) = (local_c * samples_per_mi, r * samples_per_mi);
             let mut pred = [0u8; 256];
-            predict(&refs[plane], ((bx as i32) << 4) + col16, ((by as i32) << 4) + row16, bn, bn, &mut pred);
+            let frame_x = c * samples_per_mi;
+            predict(&refs[plane], ((frame_x as i32) << 4) + col16, ((by as i32) << 4) + row16, bn, bn, &mut pred);
             let p = &mut self.planes[plane];
             for i in 0..bn {
-                p.rec[(by + i) * p.w + bx..][..bn].copy_from_slice(&pred[i * bn..i * bn + bn]);
+                p.rec[(by + i) * p.stride + bx..][..bn].copy_from_slice(&pred[i * bn..i * bn + bn]);
             }
         }
         // Residual: quantise every 4×4, dropping blocks whose coefficients don't pay for themselves.
@@ -802,7 +872,8 @@ impl<'a> Tile<'a> {
         for plane in 0..3 {
             let ch = plane > 0;
             let bn = if ch { n / 2 } else { n };
-            let (bx, by) = if ch { (c * 4, r * 4) } else { (c * 8, r * 8) };
+            let samples_per_mi = if ch { 4 } else { 8 };
+            let (bx, by) = (local_c * samples_per_mi, r * samples_per_mi);
             let p = &self.planes[plane];
             for ty in (0..bn).step_by(4) {
                 for tx4 in (0..bn).step_by(4) {
@@ -810,8 +881,9 @@ impl<'a> Tile<'a> {
                     let mut res = [0i32; 16];
                     for i in 0..4 {
                         for j in 0..4 {
-                            let k = (y + i) * p.w + x + j;
-                            res[i * 4 + j] = p.src[k] as i32 - p.rec[k] as i32;
+                            let src = p.src[(y + i) * p.src_stride + x + j];
+                            let rec = p.rec[(y + i) * p.stride + x + j];
+                            res[i * 4 + j] = src as i32 - rec as i32;
                         }
                     }
                     let mut levels = q.levels(&res, tx);
@@ -887,7 +959,7 @@ impl<'a> Tile<'a> {
                     let p = &mut self.planes[plane];
                     for i in 0..4 {
                         for j in 0..4 {
-                            let k = (y + i) * p.w + x + j;
+                            let k = (y + i) * p.stride + x + j;
                             p.rec[k] = (p.rec[k] as i32 + resid[i * 4 + j]).clamp(0, 255) as u8;
                         }
                     }
