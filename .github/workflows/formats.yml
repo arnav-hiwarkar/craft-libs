@@ -2,7 +2,7 @@ name: Shared format crates
 
 on:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths:
       - "crates/xml/**"
       - "crates/mime/**"

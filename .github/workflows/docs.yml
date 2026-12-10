@@ -6,7 +6,7 @@ name: Docs
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, xc/base]  # fork: xc/base is the trunk
     paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
   pull_request:
     paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'craft-i18n.rev', '.github/workflows/docs.yml']
@@ -14,8 +14,8 @@ on:
 concurrency:
   # A pull request and main each have one group, so a newer push cancels the queued or running run
   # it supersedes; manual runs get a group of their own and always finish.
-  group: docs-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  group: docs-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xc/base')) && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/xc/base') }}
 
 permissions:
   contents: read
