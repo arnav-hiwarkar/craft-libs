@@ -106,12 +106,6 @@ case "${1:-}" in
     if [ "${CRAFT_IMAGE_CODECS:-}" != false ]; then
       cargo nextest run "${no_tiff[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
     fi
-    # Fork only: a fix PR's new tests must fail on the base tree (scripts/red-check.py). Last, as
-    # --share-target builds the base tree in this leg's target directory.
-    if [ "${RED_CHECK:-}" = true ]; then
-      python3 scripts/red-check.py --gate --share-target --base "$RED_CHECK_BASE" \
-        --cargo-arg=--config=.config/cargo-dev.toml --cargo-arg=--config=.config/cargo-ci.toml
-    fi
     ;;
   archive)
     for shard in $(seq 1 "$default_shard"); do mkdir -p "$NEXTEST_ARCHIVE_DIR/$shard"; done

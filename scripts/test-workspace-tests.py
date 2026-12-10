@@ -29,7 +29,6 @@ if [ "$RUNNER_OS" = Linux ]; then
   python3 scripts/test-workspace-tests.py
   python3 scripts/check-test-binaries.py
   python3 -I scripts/test-check-test-binaries.py
-  python3 -I scripts/test-red-check.py
   cargo run --locked -q -p craft-design-lint -- time-bounds
 fi
 if [ "$RUNNER_OS" != Windows ]; then

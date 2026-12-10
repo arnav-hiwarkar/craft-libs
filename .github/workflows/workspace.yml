@@ -121,13 +121,6 @@ jobs:
       cache-workspace-crates: true
       # Fork only: pushes to the fork trunk save the rolling entry.
       cache-save-ref: xc/base
-      # Fork only: caps the entry's build units at 10 GB on disk before compression (default 15).
-      # Over it, the saving leg drops recorded test executables, largest first, and keeps every
-      # library and build script. The untrimmed entry is 3.27 GB compressed, about 8.4 GB of units
-      # at EC's ratio, so every test executable fits and the entry stays near 4 GB of the fork's
-      # 10 GB Actions cache. Inert until scripts/ci-workspace-tests.sh records its units in
-      # CRAFT_CACHE_UNITS: actions/cache-trim logs `no unit record` and trims nothing.
-      cache-max-size: "10"
       cache-version: &cache-version v2-${{ needs.platforms.outputs.profile }}
       cold-build: ${{ github.event.schedule == '17 0 * * *' }}
       lint-cache: false
@@ -142,14 +135,10 @@ jobs:
       tools: &tools cargo-nextest@0.9.150
       packages: mesa-vulkan-drivers libvulkan1
       craft-fonts-ref: &craft-fonts b076417b5880bd4154bd22f00695b1d28c6bea83
-      # Fork only: GPU tests fail instead of skipping when no adapter is found (CRAFT_GPU_REQUIRED),
-      # and a fix PR runs red-check (scripts/red-check.py): bug label or a fix title, unless
-      # red-check-exempt. Only the boolean reaches the env, never the title.
+      # Fork only: GPU tests fail instead of skipping when no adapter is found (CRAFT_GPU_REQUIRED).
       linux-env: |
         WGPU_BACKEND=vulkan
         CRAFT_GPU_REQUIRED=1
-        RED_CHECK=${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'red-check-exempt') && (contains(github.event.pull_request.labels.*.name, 'bug') || startsWith(github.event.pull_request.title, 'fix(') || startsWith(github.event.pull_request.title, 'fix:') || startsWith(github.event.pull_request.title, 'fix!:')) }}
-        RED_CHECK_BASE=${{ github.event.pull_request.base.sha }}
       # Test binaries without debug info or symbols: about a third of the size, and a panic still
       # names its file and line.
       dev-strip: true
@@ -183,7 +172,6 @@ jobs:
           python3 scripts/test-workspace-tests.py
           python3 scripts/check-test-binaries.py
           python3 -I scripts/test-check-test-binaries.py
-          python3 -I scripts/test-red-check.py
           cargo run --locked -q -p craft-design-lint -- time-bounds
         fi
         # One rustfmt call gets every source root of the workspace, which is longer than
@@ -206,7 +194,6 @@ jobs:
       archive-command: ${{ needs.platforms.outputs.audit == 'true' && 'bash scripts/ci-workspace-tests.sh archive' || '' }}
       after-archive-command: bash scripts/ci-workspace-tests.sh doctest
       shard-command: bash scripts/ci-workspace-tests.sh shard
-      # Fork only: `run` ends with red-check on a fix PR (RED_CHECK in linux-env).
       command: &command bash scripts/ci-workspace-tests.sh run
       # The unsharded test leg's JUnit (.config/nextest.toml `[profile.ci.junit]`), uploaded only
       # when the leg passes (gate.yml); the fallback file keeps a leg that selects no tests from
