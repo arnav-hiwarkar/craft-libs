@@ -529,7 +529,7 @@ impl Encoder {
         let g = &self.geom;
         let refr = if key { None } else { self.refr.as_ref() };
         let mut dec = Decider::new(g, self.cfg.bit_depth as u32, qidx, key, src, refr);
-        if let Some(prev) = refr.and_then(|r| r.src.as_ref()) {
+        if let Some(prev) = refr.filter(|_| self.static_skip).and_then(|r| r.src.as_ref()) {
             dec.set_previous_source(prev);
         }
         let mut tw = TileWriter::new(g, key, qidx, refr.map(|r| &*r.cdfs));
@@ -706,8 +706,9 @@ impl Encoder {
     }
 
     /// Code blocks whose source is unchanged since the previous frame as zero-motion skip blocks
-    /// (a copy of the previous reconstruction) without any search. On by default; takes effect
-    /// from the frame after the next one (the previous source is kept only while it is on).
+    /// (a copy of the previous reconstruction) without any search. On by default. Turning it off
+    /// applies from the next frame; after turning it on, reuse starts one frame later (the
+    /// previous source is kept only while it is on).
     pub fn set_static_skip(&mut self, on: bool) {
         self.static_skip = on;
     }
