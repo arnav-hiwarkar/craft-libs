@@ -5,7 +5,6 @@ on:
     branches: [main]
     paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   pull_request:
-    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
     paths: ["crates/video/**", "crates/media/**", "crates/media-testkit/**", "crates/testkit/**", "crates/snappy/**", "crates/jpeg/**", "Cargo.toml", "Cargo.lock", ".github/workflows/video.yml"]
   workflow_dispatch:
 
@@ -23,6 +22,7 @@ concurrency:
 
 jobs:
   lint:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 20
     # fmt and clippy with all features run in the Workspace gate on every OS.
     name: Video feature sets, docs, WASM
@@ -53,6 +53,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
       - run: cargo check -p craft-video --all-features --locked --target wasm32-unknown-unknown
   test:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 30
     # The Workspace gate runs these tests on every OS without ffmpeg; this runs them with it.
     runs-on: ubuntu-latest

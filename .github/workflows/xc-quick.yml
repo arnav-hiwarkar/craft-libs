@@ -1,13 +1,16 @@
 name: xc-quick
 
-# Fork only (D47): the one check a pull request into the fork trunk xc/base runs. `select` picks the
-# tests the change reaches (the same selection as workspace.yml), then one Linux leg restores the
-# Workspace gate's rolling cache, checks formatting and clippy (-D warnings, all features) and runs
-# the selected tests (scripts/ci-workspace-tests.sh run). Every other pull_request workflow skips
-# pull requests into xc/base; they run on the push that merges them.
+# Fork only (D47, D48): the one check a fork pull request runs, as ONE job (no `needs`, no result
+# job). It verifies the actions lockfile, selects the tests the change reaches with the same
+# select-platforms step as workspace.yml (the crates owning a changed file, the crates that declare
+# a read of it, and every crate that depends on those; the build setup, a crate's Cargo.toml,
+# Cargo.lock or the toolchain select everything), restores the Workspace leg's rolling cache entry
+# (same gate-setup inputs, so the same key; restore only: the xc/base push saves it), then checks
+# fmt and clippy -D warnings and runs the selected tests (scripts/ci-workspace-tests.sh run).
+# With the repo variable XC_QUICK=1, every other workflow's jobs skip pull requests and run on the
+# xc/base push.
 on:
   pull_request:
-    branches: [xc/base]
     types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
@@ -19,24 +22,32 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  select:
-    name: select tests
+  quick:
+    name: xc-quick
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      tests: ${{ steps.select.outputs.tests }}
-      filter: ${{ steps.select.outputs.filter }}
-      codecs: ${{ steps.profile.outputs.codecs }}
-      profile: ${{ steps.profile.outputs.profile }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_NET_RETRY: 10
+      RUST_BACKTRACE: 1
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@v2.24.0
         with:
           egress-policy: audit
+      # The merge commit and its first parent, for the test selection.
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
+      # lockfile.yml's check, folded in (no build).
+      - name: Verify the actions lockfile
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh extension install github/gh-actions-lock --pin v0.4.1
+          gh actions-lock --verify
       - id: select
         uses: storytold/craft-common-actions/actions/select-platforms@0bef64f155fcea81edbd9542381777358bfbdcf4
         with:
@@ -44,7 +55,7 @@ jobs:
           select-os: '[]'
           select-tests: true
           label: full-ci
-      # The Workspace gate names its cache entry after these profile files; the same name restores it.
+      # The Workspace leg names its cache entry after the profile overrides every test build passes.
       - id: profile
         env:
           CRAFT_TESTS: ${{ steps.select.outputs.tests }}
@@ -55,33 +66,42 @@ jobs:
             echo "codecs=$(bash scripts/ci-workspace-tests.sh codecs)"
             echo "profile=$(cat .config/cargo-dev.toml .config/cargo-ci.toml | sha256sum | cut -c1-12)"
           } >> "$GITHUB_OUTPUT"
-
-  quick:
-    needs: select
-    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base
-    with:
-      os: '["ubuntu-latest"]'
-      cache-workspace-crates: true
-      cache-version: v2-${{ needs.select.outputs.profile }}
-      timeout-minutes: 60
-      tools: cargo-nextest@0.9.150
-      packages: mesa-vulkan-drivers libvulkan1
-      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
-      linux-env: WGPU_BACKEND=vulkan
-      dev-strip: true
-      env: |
-        CRAFT_PRINT_REQUIRE_QUEUE=0
-        CRAFT_HOSTILE_DIVISOR=8
-        PROPTEST_CASES=64
-        CRAFT_TESTS=${{ needs.select.outputs.tests }}
-        CRAFT_TEST_FILTER=${{ needs.select.outputs.filter }}
-        CRAFT_IMAGE_CODECS=${{ needs.select.outputs.codecs }}
-        NEXTEST_RETRIES=1
-      setup-command: bash scripts/ci-test-inputs.sh
-      cache-paths: .test-inputs/photocraft/corpus
-      cache-key: photocraft-corpus
-      cache-key-files: scripts/ci-test-inputs.sh
-      command: >-
-        cargo fmt --check
-        && cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-        && bash scripts/ci-workspace-tests.sh run
+      # workspace.yml's Linux leg inputs and gate.yml's defaults, so the cache key is the same.
+      - name: Setup
+        uses: arnav-hiwarkar/craft-common-actions/actions/gate-setup@xc/base
+        with:
+          craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+          require-craft-fonts: true
+          env: |
+            CRAFT_PRINT_REQUIRE_QUEUE=0
+            CRAFT_HOSTILE_DIVISOR=8
+            PROPTEST_CASES=64
+            CRAFT_TESTS=${{ steps.select.outputs.tests }}
+            CRAFT_TEST_FILTER=${{ steps.select.outputs.filter }}
+            CRAFT_IMAGE_CODECS=${{ steps.profile.outputs.codecs }}
+            NEXTEST_RETRIES=1
+          linux-env: WGPU_BACKEND=vulkan
+          dev-debug: line-tables-only
+          dev-strip: true
+          free-disk-space: true
+          packages: mesa-vulkan-drivers libvulkan1
+          toolchain: stable
+          targets: wasm32-unknown-unknown
+          tools: cargo-nextest@0.9.150
+          cache-version: v2-${{ steps.profile.outputs.profile }}
+          cache-job: gate
+          cache-save: false
+          cache-workspace-crates: true
+          writes: false
+          setup-command: bash scripts/ci-test-inputs.sh
+          cache-paths: .test-inputs/photocraft/corpus
+          cache-key: photocraft-corpus
+          cache-key-files: scripts/ci-test-inputs.sh
+      - name: fmt and clippy
+        run: |
+          cargo fmt --check
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Selected tests
+        run: bash scripts/ci-workspace-tests.sh run
+      - name: Lockfile unchanged
+        run: git diff --exit-code -- Cargo.lock

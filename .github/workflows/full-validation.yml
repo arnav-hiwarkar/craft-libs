@@ -4,7 +4,6 @@ name: Full validation
 # Fast Workspace checks are not substitutes for these six completed native/PDF gate checks.
 on:
   pull_request:
-    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
 

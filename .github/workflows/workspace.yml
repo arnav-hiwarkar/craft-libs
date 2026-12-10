@@ -5,7 +5,6 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
-    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
   workflow_dispatch:
   # A full run on main every 6 hours that is never cancelled, so the caches are saved while pushes
   # to main cancel each other. The midnight run builds the Linux leg from source (`native`).
@@ -35,6 +34,7 @@ jobs:
   # than documentation runs every test; documentation alone runs none. The full-ci label runs
   # everything from the next push or manual run; every other event runs everything.
   platforms:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: select platforms
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -113,6 +113,7 @@ jobs:
   # budget beside Linux's. The lint legs keep no cache (`lint-cache: false`) for the same reason; a
   # cold lint leg is still shorter than its gate leg.
   native:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Workspace
     needs: platforms
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
@@ -192,7 +193,7 @@ jobs:
   native-platforms:
     name: Workspace
     needs: platforms
-    if: needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (needs.platforms.outputs.platform == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["windows-latest","macos-latest"]'
@@ -224,7 +225,7 @@ jobs:
   cache-prune:
     name: cache prune
     needs: native
-    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    if: ${{ (vars.XC_QUICK != '1' || github.event_name != 'pull_request') && (!cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -257,6 +258,7 @@ jobs:
           done < "$RUNNER_TEMP/caches"
 
   msrv:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Rust 1.95
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
@@ -274,6 +276,7 @@ jobs:
       command: cargo check --workspace --lib --all-features --locked
 
   wasm:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: UI and settings WASM
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:

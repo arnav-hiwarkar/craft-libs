@@ -5,7 +5,6 @@ name: Lockfile
 # Docs: https://gh.io/actions-lockfile
 on:
   pull_request:
-    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
   push:
     branches: [main]
   workflow_dispatch:
@@ -24,6 +23,7 @@ env:
 
 jobs:
   lockfile:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Lockfile is in sync
     runs-on: ubuntu-24.04
     timeout-minutes: 10

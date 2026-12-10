@@ -6,7 +6,6 @@ on:
     branches: [main, next]
     paths: ['crates/pbr/**', 'crates/texture/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/pbr.yml']
   pull_request:
-    branches-ignore: [xc/base]  # fork only (D47): PRs into xc/base run xc-quick.yml
     paths: ['crates/pbr/**', 'crates/texture/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/pbr.yml']
 
 concurrency:
@@ -20,6 +19,7 @@ permissions:
 
 jobs:
   features:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: PBR ${{ matrix.mode }} tests
     strategy:
       fail-fast: false
