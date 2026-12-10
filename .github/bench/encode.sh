@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# CCA bench-gate adapter for the generated E5 1080p SDR footage fixture.
+# CCA bench-gate adapter for the 1080p SDR codec input clips.
 set -euo pipefail
 
 selector=${0##*/}
-if [[ "$selector" =~ ^(native|rav1e)-(2|10)(-control|-seed)?\.sh$ ]]; then
-    backend=${BASH_REMATCH[1]}
-    export RAYON_NUM_THREADS=${BASH_REMATCH[2]}
+if [[ "$selector" =~ ^(footage|motion)-(native|rav1e)-(2|10)(-seed)?\.sh$ ]]; then
+    fixture=${BASH_REMATCH[1]}
+    backend=${BASH_REMATCH[2]}
+    export RAYON_NUM_THREADS=${BASH_REMATCH[3]}
+    mode=${BASH_REMATCH[4]}
     frames=150
-    mode=${BASH_REMATCH[3]}
-    [[ "$mode" != -control ]] || frames=12
 else
     echo "Use a named encoder bench adapter" >&2
     exit 2
@@ -25,12 +25,15 @@ esac
 example="${BENCH_FORMAT}_enc_bench"
 case "$1" in
     prepare)
-        # A new oracle toolchain may not have a media lock entry yet. Known
-        # toolchains still have their generated checksums verified.
-        bash "$BENCH_TOOLS/refset/media.sh" "$BENCH_SHARED/media" --allow-unlocked
-        ffmpeg -nostdin -hide_banner -loglevel error \
-            -i "$BENCH_SHARED/media/clip1080_sdr709_30p_5s.mp4" -frames:v "$frames" \
-            -an -pix_fmt yuv420p -f yuv4mpegpipe "$BENCH_SHARED/reference"
+        if [[ "$fixture" == motion ]]; then
+            bash "$(dirname "$0")/motion.sh" "$BENCH_SHARED/reference"
+        else
+            # Known toolchains still have their generated checksums verified.
+            bash "$BENCH_TOOLS/refset/media.sh" "$BENCH_SHARED/media" --allow-unlocked
+            ffmpeg -nostdin -hide_banner -loglevel error \
+                -i "$BENCH_SHARED/media/clip1080_sdr709_30p_5s.mp4" -frames:v "$frames" \
+                -an -pix_fmt yuv420p -f yuv4mpegpipe "$BENCH_SHARED/reference"
+        fi
         ffmpeg -nostdin -hide_banner -loglevel error \
             -i "$BENCH_SHARED/reference" -pix_fmt yuv420p -f rawvideo "$BENCH_SHARED/input.yuv"
         ;;

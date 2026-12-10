@@ -22,6 +22,10 @@ on:
         description: hevc, vp9, or av1
         type: string
         required: true
+      fixture:
+        description: footage (REFSET E5) or motion (generated motion graphics)
+        type: string
+        default: footage
       backend:
         description: native, or rav1e for AV1
         type: string
@@ -49,15 +53,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { codec: vp9, runner: ubuntu-24.04, pin: native-2, video: output.ivf }
-          - { codec: av1, runner: ubuntu-24.04, pin: native-10, video: output.ivf }
-          - { codec: hevc, runner: macos-15, pin: native-2, video: output.hevc }
-          - { codec: av1, runner: macos-15, pin: rav1e-10, video: output.ivf }
-    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@c683005e137cc85efe308a4a88c962d2c4e11a36
+          - { codec: vp9, runner: ubuntu-24.04, adapter: footage-native-2, video: output.ivf }
+          - { codec: av1, runner: ubuntu-24.04, adapter: motion-native-10, video: output.ivf }
+          - { codec: hevc, runner: macos-15, adapter: motion-native-2, video: output.hevc }
+          - { codec: av1, runner: macos-15, adapter: footage-rav1e-10, video: output.ivf }
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@e223c93fde02102646674ee053088d3655c60c09
     with:
       base-sha: ${{ github.event.pull_request.head.sha }}
       head-sha: ${{ github.event.pull_request.head.sha }}
-      adapter: .github/bench/${{ matrix.pin }}-control.sh
+      adapter: .github/bench/${{ matrix.adapter }}.sh
       runner: ${{ matrix.runner }}
       tier: 1
       case: E5
@@ -65,7 +69,7 @@ jobs:
       format: ${{ matrix.codec }}
       quality: vmaf
       video-file: ${{ matrix.video }}
-      artifact-name: control-${{ matrix.codec }}-${{ matrix.pin }}-${{ matrix.runner }}
+      artifact-name: control-${{ matrix.codec }}-${{ matrix.adapter }}-${{ matrix.runner }}
 
   seeded-cpu:
     if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec == '' && github.event.pull_request.head.repo.full_name == github.repository
@@ -88,7 +92,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: arnav-hiwarkar/craft-common-actions
-          ref: c683005e137cc85efe308a4a88c962d2c4e11a36
+          ref: e223c93fde02102646674ee053088d3655c60c09
           path: bench-tools
           persist-credentials: false
       - name: Check out the encoder
@@ -106,7 +110,7 @@ jobs:
           export BASE_DIR="$GITHUB_WORKSPACE/codec"
           export HEAD_DIR="$RUNNER_TEMP/seeded-checkout"
           export BENCH_SHARED="$RUNNER_TEMP/shared"
-          export BENCH_ADAPTER="$BASE_DIR/.github/bench/native-2-seed.sh"
+          export BENCH_ADAPTER="$BASE_DIR/.github/bench/footage-native-2-seed.sh"
           export BENCH_BUILD_DIR="$RUNNER_TEMP/base-build"
           mkdir "$HEAD_DIR" "$BENCH_SHARED" "$BENCH_BUILD_DIR"
           ln -s "$BENCH_BUILD_DIR" "$RUNNER_TEMP/head-build"
@@ -141,11 +145,11 @@ jobs:
       matrix:
         runner: [ubuntu-24.04, macos-15]
         threads: [2, 10]
-    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@c683005e137cc85efe308a4a88c962d2c4e11a36
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@e223c93fde02102646674ee053088d3655c60c09
     with:
       base-sha: ${{ inputs.base-sha }}
       head-sha: ${{ inputs.head-sha }}
-      adapter: .github/bench/${{ inputs.backend }}-${{ matrix.threads }}.sh
+      adapter: .github/bench/${{ inputs.fixture }}-${{ inputs.backend }}-${{ matrix.threads }}.sh
       runner: ${{ matrix.runner }}
       tier: 1
       case: E5
@@ -156,4 +160,4 @@ jobs:
       cpu-gain: ${{ inputs.cpu-gain }}
       memory-gain: ${{ matrix.runner == 'macos-15' && inputs.memory-gain || '' }}
       max-vmaf-drop: ${{ inputs.max-vmaf-drop }}
-      artifact-name: codec-${{ inputs.codec }}-${{ inputs.backend }}-${{ matrix.runner }}-${{ matrix.threads }}
+      artifact-name: codec-${{ inputs.codec }}-${{ inputs.fixture }}-${{ inputs.backend }}-${{ matrix.runner }}-${{ matrix.threads }}
