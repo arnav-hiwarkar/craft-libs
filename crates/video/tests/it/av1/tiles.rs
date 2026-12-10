@@ -8,7 +8,8 @@ use craft_video::av1::decode::Decoder;
 use craft_video::av1::{Encoder, EncoderConfig, Frame, RateControl};
 
 /// A synthetic 4:2:0 clip: a smooth background and a textured square that moves `step` samples
-/// right and down per frame, crossing tile edges.
+/// right and down per frame, its texture moving with it (so no block of it is static), crossing
+/// tile edges.
 struct Clip {
     w: usize,
     h: usize,
@@ -28,7 +29,8 @@ fn clip(w: usize, h: usize, bit_depth: u8, frames: usize, square: usize, step: u
             for r in 0..h {
                 for c in 0..w {
                     let inside = (sx..sx + square).contains(&c) && (sy..sy + square).contains(&r);
-                    let v = if inside { 60 + ((r * 7 + c * 13) % 29) as u16 * 5 } else { 40 + ((r + 2 * c) * 160 / (h + 2 * w)) as u16 };
+                    let v =
+                        if inside { 60 + (((r - sy) * 7 + (c - sx) * 13) % 29) as u16 * 5 } else { 40 + ((r + 2 * c) * 160 / (h + 2 * w)) as u16 };
                     y[r * w + c] = v << shift;
                 }
             }

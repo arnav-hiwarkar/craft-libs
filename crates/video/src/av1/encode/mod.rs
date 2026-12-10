@@ -129,6 +129,8 @@ const MAX_FRAME_HEIGHT: u32 = 8704;
 const MAX_FRAME_AREA: u64 = 35_651_584;
 /// Pictures with at least this many luma samples (1920x1080) are coded in at least four tiles.
 const MULTI_TILE_AREA: usize = 1920 * 1080;
+/// Annex A: luma samples per second of the largest tile (its MI rectangle) times the frame rate.
+const MAX_TILE_RATE: u64 = 588_251_136;
 
 /// Smallest `k` with `blk << k >= target` (tile_log2 of 5.9.15).
 fn tile_log2(blk: usize, target: usize) -> u32 {
@@ -160,8 +162,9 @@ struct TileLayout {
 impl TileLayout {
     /// The layout for a frame: the fewest tiles the limits allow (MAX_TILE_WIDTH, MAX_TILE_AREA
     /// per actual tile), and at least four actual tiles from `MULTI_TILE_AREA` up, as square as
-    /// the counts allow. Depends on the frame size only.
-    fn for_frame(g: &FrameGeom) -> Option<TileLayout> {
+    /// the counts allow, with the largest tile within the Annex A tile rate at `fps_num / fps_den`.
+    /// Depends on the frame size and rate only.
+    fn for_frame(g: &FrameGeom, fps_num: u32, fps_den: u32) -> Option<TileLayout> {
         let (sb_cols, sb_rows) = (g.sb_cols, g.sb_rows);
         let max_width_sb = MAX_TILE_WIDTH >> 6;
         let max_area_sb = MAX_TILE_AREA >> 12;
@@ -184,7 +187,8 @@ impl TileLayout {
                     continue;
                 }
                 let tiles = tiles_for(g, c, r);
-                if want_four && tiles.len() < 4 {
+                let largest = tiles.iter().map(|t| (t.geom.mi_cols * 4 * t.geom.mi_rows * 4) as u64).max().unwrap_or(0);
+                if (want_four && tiles.len() < 4) || largest * fps_num as u64 > MAX_TILE_RATE * fps_den as u64 {
                     continue;
                 }
                 return Some(TileLayout {
@@ -543,7 +547,7 @@ impl Encoder {
             return Err(Error::InvalidConfig("frame rate".into()));
         }
         let geom = FrameGeom::new(cfg.width as usize, cfg.height as usize);
-        let Some(tiles) = TileLayout::for_frame(&geom) else {
+        let Some(tiles) = TileLayout::for_frame(&geom, cfg.fps_num, cfg.fps_den) else {
             return Err(Error::InvalidConfig(format!("{}x{}: no uniform tile layout within the tile limits", cfg.width, cfg.height)));
         };
         if let RateControl::Bitrate { kbps } = cfg.rate
@@ -1009,5 +1013,22 @@ impl Encoder {
             }
             v
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FrameGeom, MAX_TILE_RATE, TileLayout};
+
+    /// 8K at 120 frames per second needs smaller tiles than at 30: the largest tile stays within
+    /// the Annex A tile rate.
+    #[test]
+    fn a_high_frame_rate_splits_into_more_tiles() {
+        let g = FrameGeom::new(7680, 4320);
+        let at30 = TileLayout::for_frame(&g, 30, 1).unwrap();
+        let at120 = TileLayout::for_frame(&g, 120, 1).unwrap();
+        assert!(at120.tiles.len() > at30.tiles.len());
+        let largest = at120.tiles.iter().map(|t| (t.geom.mi_cols * 4 * t.geom.mi_rows * 4) as u64).max().unwrap();
+        assert!(largest * 120 <= MAX_TILE_RATE);
     }
 }
