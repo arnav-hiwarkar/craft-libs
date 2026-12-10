@@ -15,10 +15,11 @@ concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
   group: web-api-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 jobs:
   web-api:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     # One OS: the crate is platform-independent JSON handling plus wasm32; no platform code.
     timeout-minutes: 30
     runs-on: ubuntu-latest

@@ -18,10 +18,11 @@ env:
 
 concurrency:
   group: shared-video-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 jobs:
   lint:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 20
     # fmt and clippy with all features run in the Workspace gate on every OS.
     name: Video feature sets, docs, WASM
@@ -57,6 +58,7 @@ jobs:
           RUSTDOCFLAGS: "-D warnings"
       - run: cargo check -p craft-video --all-features --locked --target wasm32-unknown-unknown
   test:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 30
     # The Workspace gate runs these tests on every OS without ffmpeg; this runs them with it.
     runs-on: ubuntu-latest

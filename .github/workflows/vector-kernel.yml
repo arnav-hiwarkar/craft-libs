@@ -15,12 +15,13 @@ concurrency:
   # One group per pull request and per branch: a newer push cancels the run it supersedes, on main
   # too, since the newest run checks everything before it.
   group: vector-kernel-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 # The Workspace gate runs the ordinary kernel tests. Here, the PathOps integration properties
 # that read PROPTEST_CASES get a deeper run, and the kernel is built for wasm32.
 jobs:
   proptests:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Kernel proptests at depth
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -47,6 +48,7 @@ jobs:
           PROPTEST_CASES: "1024"
 
   wasm:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     name: Kernel WASM
     timeout-minutes: 20
     runs-on: ubuntu-latest

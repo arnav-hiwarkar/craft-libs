@@ -40,9 +40,11 @@ fn config() -> EncoderConfig {
     cfg
 }
 
-/// Encodes `pics`; returns the packets, the reconstruction after each frame and the static luma
-/// samples each frame skipped.
-fn encode(static_skip: bool, pics: &[Pic]) -> (Vec<Vec<u8>>, Vec<[Vec<u16>; 3]>, Vec<u64>) {
+/// Packets, the reconstruction after each frame and the static luma samples each frame skipped.
+type Run = (Vec<Vec<u8>>, Vec<[Vec<u16>; 3]>, Vec<u64>);
+
+/// Encodes `pics` with static skipping on or off.
+fn encode(static_skip: bool, pics: &[Pic]) -> Run {
     let mut enc = Encoder::new(config()).unwrap();
     enc.set_static_skip(static_skip);
     let (mut packets, mut recs, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
@@ -68,8 +70,8 @@ fn assert_decodes_to_reconstruction(packets: &[Vec<u8>], recs: &[[Vec<u16>; 3]])
     pics.extend(dec.flush_result().unwrap());
     assert_eq!(pics.len(), recs.len());
     for (i, (pic, rec)) in pics.iter().zip(recs).enumerate() {
-        for p in 0..3 {
-            assert!(pic.planes[p] == rec[p], "frame {i} plane {p}: decoded picture differs from the encoder reconstruction");
+        for (p, (decoded, expected)) in pic.planes.iter().zip(rec).enumerate() {
+            assert!(decoded == expected, "frame {i} plane {p}: decoded picture differs from the encoder reconstruction");
         }
     }
 }

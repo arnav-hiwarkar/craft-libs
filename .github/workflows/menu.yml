@@ -13,10 +13,11 @@ permissions:
 
 concurrency:
   group: menu-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 jobs:
   linux:
+    if: vars.XC_QUICK != '1' || github.event_name != 'pull_request'
     timeout-minutes: 15
     # fmt, native clippy and the tests run in the Workspace gate on every OS.
     name: Menu macOS and WASM lint
