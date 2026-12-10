@@ -130,7 +130,7 @@ fn h264_params(r: &EncodeRequest) -> Result<craft_video::h264::EncoderConfig, St
     if r.intent == Intent::Pinned {
         // By default the slice count follows the core count; one slice per four macroblock rows
         // makes the stream the same on every machine.
-        cfg.slices = (r.size[1].div_ceil(16).div_ceil(4)).max(1) as usize;
+        cfg.slices = r.size[1].div_ceil(16).div_ceil(4).max(1) as usize;
     }
     Ok(cfg)
 }

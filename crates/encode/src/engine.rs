@@ -70,7 +70,7 @@ pub struct Packet {
 
 /// The engine-specific settings a request maps to. Public so an app can set a native field the
 /// request has no word for before opening (the strangler path: same settings, same bytes).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum EngineParams {
     #[cfg(feature = "h264")]

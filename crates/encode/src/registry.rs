@@ -182,11 +182,11 @@ impl Registry {
                 }
                 Err(e) => {
                     declined.push(Declined { engine: resolved.engine, reason: format!("open failed: {e}") });
-                    first_error.get_or_insert(e);
+                    first_error = first_error.or(Some(e));
                 }
             }
         }
-        Err(first_error.unwrap_or(EncodeError::NoEngine { codec: request.codec, declined }))
+        Err(first_error.unwrap_or_else(|| EncodeError::NoEngine { codec: request.codec, declined }))
     }
 
     /// Opens the first audio engine registered for the request's codec.
@@ -196,11 +196,11 @@ impl Registry {
             match factory.open(request) {
                 Ok(engine) => return Ok(engine),
                 Err(e) => {
-                    first_error.get_or_insert(e);
+                    first_error = first_error.or(Some(e));
                 }
             }
         }
-        Err(first_error.unwrap_or(EncodeError::NoEngine { codec: request.codec, declined: Vec::new() }))
+        Err(first_error.unwrap_or_else(|| EncodeError::NoEngine { codec: request.codec, declined: Vec::new() }))
     }
 
     /// `Some` when `factory` takes the request; otherwise records why not in `declined`. Engines
