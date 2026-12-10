@@ -122,6 +122,10 @@ class ChangedTestsTests(unittest.TestCase):
         spaced = rc.test_fns(SRC.replace("assert_eq!(f(1), 2);", "assert_eq!( f(1),  2 );"), False)
         self.assertEqual(before, spaced)
 
+    def test_a_trial_is_a_test(self):
+        src = "#[trial]\nfn a() {}\n#[craft_ui::testing::trial(ignore)]\nfn b() {}\n#[trial_helper]\nfn c() {}\n"
+        self.assertEqual(set(rc.test_fns(src, whole_file=True)), {((), "a"), ((), "b")})
+
     def test_same_named_tests_in_two_modules_are_distinct(self):
         src = "mod a { #[test] fn t() {} }\nmod b { #[test] fn t() {} }\n"
         self.assertEqual(set(rc.test_fns(src, whole_file=True)), {(("a",), "t"), (("b",), "t")})
@@ -156,6 +160,14 @@ class BinaryTests(unittest.TestCase):
         self.assertEqual(rc.binary_for("tests/old.rs", self.TARGETS), (["--test", "old"], ()))
         self.assertIsNone(rc.binary_for("src/main.rs", self.TARGETS))
         self.assertIsNone(rc.binary_for("benches/b.rs", self.TARGETS))
+
+
+    def test_a_lib_that_mounts_tests_it_runs_them_as_lib_tests(self):
+        targets = [("lib", "craft_d", "src/lib.rs", True)]
+        lib = '#[cfg(all(test, feature = "screen-testing"))]\n#[path = "../tests/it/main.rs"]\npub(crate) mod integration;\n'
+        mounted = rc.mounts(targets, {"src/lib.rs": lib}.get)
+        self.assertEqual(mounted, [("tests/it/main.rs", ("integration",))])
+        self.assertEqual(rc.binary_for("tests/it/measure.rs", targets, mounted), (["--lib"], ("integration", "measure")))
 
 
 class VerdictTests(unittest.TestCase):
