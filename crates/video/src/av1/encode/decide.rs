@@ -12,7 +12,6 @@ use crate::av1::encode::tables::{
 use crate::av1::encode::transform::{forward_2d, inverse_2d};
 
 /// Decisions for one coded block.
-#[derive(Clone)]
 pub(crate) struct Leaf {
     pub bsize: usize,
     pub is_inter: bool,
@@ -130,7 +129,6 @@ struct ReconBuffers<'a> {
 }
 
 /// Outcome of trying one transform block; the levels and the reconstruction stay in `TxScratch`.
-#[derive(Clone, Copy)]
 struct TxEval {
     nonzero: bool,
     dist: f64,
@@ -255,10 +253,7 @@ impl<'a> Decider<'a> {
 
     /// Marks the transform block of `plane` covering the block at (r, c) as decoded.
     fn mark_decoded(&mut self, plane: usize, r: usize, c: usize, n4: usize) {
-        let s = (plane > 0) as usize;
-        let by = (r & 15) >> s;
-        let bx = (c & 15) >> s;
-        let step = (n4 >> s).max(1);
+        let (by, bx, step) = Self::decoded_region(plane, r, c, n4);
         for i in 0..step {
             for j in 0..step {
                 if by + i + 1 < 35 && bx + j + 1 < 35 {
@@ -368,7 +363,6 @@ impl<'a> Decider<'a> {
         (Node::Split(Box::new([n0, n1, n2, n3])), c0 + c1 + c2 + c3)
     }
 
-    /// Best coding of the block as a single (NONE partition) block.
     fn leaf(&mut self, r: usize, c: usize, bsize: usize, parent_mv: Option<[i32; 2]>) -> (Leaf, f64) {
         let n4 = NUM_4X4_BLOCKS_WIDE[bsize] as usize;
         if self.intra_only {
@@ -405,7 +399,6 @@ impl<'a> Decider<'a> {
         let mut best_levels = [0i32; 32 * 32];
         let mut best_recon = [0u16; 32 * 32];
         let n = 1usize << log2;
-        // luma
         let e = IntraEdge {
             x: c * 4,
             y: r * 4,
@@ -534,7 +527,7 @@ impl<'a> Decider<'a> {
         let log2 = n.trailing_zeros();
         // Inter blocks are only decided with a reference frame; without one, code intra.
         let Some(refr) = self.refr else { return self.intra_leaf(r, c, bsize) };
-        let (mv, mv_bits) = self.motion_search(r, c, n, parent_mv);
+        let (mv, mv_bits) = self.motion_search(refr, r, c, n, parent_mv);
         let mut pred = vec![0u16; n * n];
         let mut tx = Vec::with_capacity(3);
         let mut dist = 0.0;
@@ -581,11 +574,10 @@ impl<'a> Decider<'a> {
         (leaf, dist + self.lambda * bits)
     }
 
-    /// Full-sample motion search: candidate vectors then a shrinking diamond search.
+    /// Full-sample candidate and diamond search followed by subpixel refinement.
     /// Returns the vector and an estimate of its coding cost in bits.
-    fn motion_search(&self, r: usize, c: usize, n: usize, parent_mv: Option<[i32; 2]>) -> ([i32; 2], f64) {
+    fn motion_search(&self, refr: &RefFrame, r: usize, c: usize, n: usize, parent_mv: Option<[i32; 2]>) -> ([i32; 2], f64) {
         let g = self.g;
-        let Some(refr) = self.refr else { return ([0, 0], 0.0) };
         let mi = |rr: usize, cc: usize| self.mvs[rr * g.mi_cols + cc];
         let mut pred_mv = [0, 0];
         let mut cands: Vec<[i32; 2]> = vec![[0, 0]];
@@ -670,7 +662,7 @@ impl<'a> Decider<'a> {
         // half- then quarter-sample refinement (plus the exact neighbour candidates)
         let mut buf = vec![0u16; n * n];
         let sub_cost = |m: [i32; 2], buf: &mut Vec<u16>, bound: f64| -> f64 {
-            self.search_block(m, c * 4, r * 4, n, buf);
+            self.search_block(&refr.planes[0], m, c * 4, r * 4, n, buf);
             let lb = self.lambda_sad * mv_bits(m);
             self.sad_bounded(0, [c * 4, r * 4], n, buf, [lb, bound]) as f64 + lb
         };
@@ -706,8 +698,7 @@ impl<'a> Decider<'a> {
 
     /// Approximate luma prediction for motion search: exact at whole and half-sample
     /// positions (precomputed planes), averaged neighbours at quarter-sample positions.
-    fn search_block(&self, mv: [i32; 2], x: usize, y: usize, n: usize, out: &mut [u16]) {
-        let Some(refr) = self.refr else { return };
+    fn search_block(&self, ref_luma: &Plane, mv: [i32; 2], x: usize, y: usize, n: usize, out: &mut [u16]) {
         let (w, h) = (self.g.width as i32, self.g.height as i32);
         // per axis: up to two (integer offset, half) taps
         let axis = |v: i32| -> ([(i32, bool); 2], usize) {
@@ -729,7 +720,7 @@ impl<'a> Decider<'a> {
             let sx = (xx + ox).clamp(0, w - 1) as usize;
             let sy = (yy + oy).clamp(0, h - 1) as usize;
             match (hx, hy) {
-                (false, false) => refr.planes[0].at(sx, sy),
+                (false, false) => ref_luma.at(sx, sy),
                 (true, false) => self.half[0][sy * w as usize + sx],
                 (false, true) => self.half[1][sy * w as usize + sx],
                 (true, true) => self.half[2][sy * w as usize + sx],
@@ -750,7 +741,7 @@ impl<'a> Decider<'a> {
                 let (oy, hy) = ay[k.min(ny - 1)];
                 let (sx, sy) = ((x0 + ox) as usize, (y0 + oy) as usize);
                 match (hx, hy) {
-                    (false, false) => (&refr.planes[0].data, refr.planes[0].stride, sy * refr.planes[0].stride + sx),
+                    (false, false) => (&ref_luma.data, ref_luma.stride, sy * ref_luma.stride + sx),
                     (true, false) => (&self.half[0], w as usize, sy * w as usize + sx),
                     (false, true) => (&self.half[1], w as usize, sy * w as usize + sx),
                     (true, true) => (&self.half[2], w as usize, sy * w as usize + sx),
@@ -839,7 +830,6 @@ impl<'a> Decider<'a> {
         let mut total = 0u64;
         for by in (0..n).step_by(K) {
             for bx in (0..n).step_by(K) {
-                // d[i] holds row i of the differences
                 let mut d = [[0i32; K]; K];
                 for (i, di) in d.iter_mut().enumerate() {
                     let row = &src.row(y + by + i)[x + bx..x + bx + K];
