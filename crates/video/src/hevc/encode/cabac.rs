@@ -83,8 +83,10 @@ impl CabacEncoder {
         }
     }
 
-    /// EncodeFlush after a terminating bin equal to 1; the final bit written is the
-    /// rbsp_stop_one_bit. Returns the writer (byte aligned with zero bits).
+    /// Flush after a terminating bin equal to 1 (H.265 9.3.4.3.5).
+    /// At a slice end the final `| 1` supplies `rbsp_stop_one_bit`. At a wavefront substream
+    /// boundary it supplies `alignment_bit_equal_to_one` after `end_of_subset_one_bit`.
+    /// The returned writer is byte aligned.
     pub fn finish(mut self) -> BitWriter {
         self.range = 2;
         self.renorm();

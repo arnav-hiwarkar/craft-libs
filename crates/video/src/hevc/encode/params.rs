@@ -47,6 +47,7 @@ pub struct SeqParams {
     pub matrix_coeffs: u8,
     pub fps_num: u32,
     pub fps_den: u32,
+    pub wavefront: bool,
 }
 
 /// (level_idc, MaxLumaPs, MaxLumaSr, MaxBR main tier in kbit/s) of Table A.8 (and A.9 for luma rates).
@@ -203,7 +204,7 @@ fn vui(w: &mut BitWriter, p: &SeqParams) {
     w.write_bits(0, 1); // bitstream_restriction_flag
 }
 
-pub fn pps() -> Vec<u8> {
+pub fn pps(p: &SeqParams) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.write_ue(0); // pps_pic_parameter_set_id
     w.write_ue(0); // pps_seq_parameter_set_id
@@ -225,7 +226,7 @@ pub fn pps() -> Vec<u8> {
     w.write_bits(0, 1); // weighted_bipred_flag
     w.write_bits(0, 1); // transquant_bypass_enabled_flag
     w.write_bits(0, 1); // tiles_enabled_flag
-    w.write_bits(0, 1); // entropy_coding_sync_enabled_flag
+    w.write_bit(p.wavefront); // entropy_coding_sync_enabled_flag
     w.write_bits(0, 1); // pps_loop_filter_across_slices_enabled_flag
     w.write_bits(1, 1); // deblocking_filter_control_present_flag
     w.write_bits(0, 1); // deblocking_filter_override_enabled_flag
@@ -241,6 +242,28 @@ pub fn pps() -> Vec<u8> {
     nal_unit(NAL_PPS, &w.finish())
 }
 
+/// Write the slice-segment entry points (H.265 7.3.6.1).
+pub fn entry_points(w: &mut BitWriter, substreams: &[Vec<u8>]) {
+    debug_assert!(!substreams.is_empty());
+    // The header and every substream end in a nonzero alignment byte, so escaping the NAL
+    // cannot insert an emulation-prevention byte across a boundary.
+    debug_assert!(substreams.iter().all(|sub| sub.last().is_some_and(|&last| last != 0)));
+
+    let num_offsets = substreams.len() - 1;
+    w.write_ue(num_offsets as u32);
+    if num_offsets == 0 {
+        return;
+    }
+
+    let offsets_minus1: Vec<u32> = substreams[..num_offsets].iter().map(|sub| (escape_rbsp(sub).len() - 1) as u32).collect();
+    let max_offset = offsets_minus1.iter().copied().max().unwrap_or(0);
+    let offset_len_minus1 = max_offset.max(1).ilog2();
+    w.write_ue(offset_len_minus1);
+    for offset in offsets_minus1 {
+        w.write_bits(offset, offset_len_minus1 + 1);
+    }
+}
+
 /// HEVCDecoderConfigurationRecord with one VPS, SPS and PPS (lengthSizeMinusOne = 3).
 pub fn hvcc(p: &SeqParams, sets: &[Vec<u8>; 3]) -> Vec<u8> {
     HevcConfig {
@@ -251,7 +274,7 @@ pub fn hvcc(p: &SeqParams, sets: &[Vec<u8>; 3]) -> Vec<u8> {
         general_constraint_indicator_flags: 0x9000_0000_0000,
         general_level_idc: p.level_idc,
         min_spatial_segmentation_idc: 0,
-        parallelism_type: 0,
+        parallelism_type: if p.wavefront { 3 } else { 0 },
         chroma_format_idc: 1,
         bit_depth_luma: p.bit_depth as u8,
         bit_depth_chroma: p.bit_depth as u8,
@@ -272,6 +295,73 @@ pub fn hvcc(p: &SeqParams, sets: &[Vec<u8>; 3]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_media::bitstream::BitReader;
+
+    #[test]
+    fn wavefront_changes_only_the_entropy_sync_flag_in_the_pps() {
+        let mut p = SeqParams {
+            coded_width: 128,
+            coded_height: 128,
+            width: 128,
+            height: 128,
+            bit_depth: 8,
+            profile_idc: 1,
+            level_idc: 30,
+            full_range: false,
+            colour_primaries: 1,
+            transfer_characteristics: 1,
+            matrix_coeffs: 1,
+            fps_num: 30,
+            fps_den: 1,
+            wavefront: false,
+        };
+        // Original PPS syntax with the two-byte NAL header and rbsp_trailing_bits.
+        let mut expected = [0x44, 0x01, 0xc1, 0x71, 0x80, 0x99, 0x20];
+        assert_eq!(pps(&p), expected);
+
+        p.wavefront = true;
+        // entropy_coding_sync_enabled_flag is RBSP bit 22 (zero-based, MSB first).
+        const ENTROPY_SYNC_BIT: usize = 22;
+        expected[2 + ENTROPY_SYNC_BIT / 8] ^= 0x80 >> (ENTROPY_SYNC_BIT % 8);
+        assert_eq!(pps(&p), expected);
+    }
+
+    #[test]
+    fn a_single_substream_writes_only_a_zero_entry_point_count() {
+        let mut w = BitWriter::new();
+        entry_points(&mut w, &[vec![0x80]]);
+        assert_eq!(w.bit_len(), 1);
+        assert_eq!(w.finish(), [0x80]);
+    }
+
+    #[test]
+    fn entry_point_offsets_count_emulation_prevention_bytes_in_substream_order() {
+        let mut w = BitWriter::new();
+        entry_points(&mut w, &[vec![0x80], vec![0, 0, 1, 0x80], vec![0xff; 257]]);
+        let bit_len = w.bit_len();
+        let bytes = w.finish();
+        let mut r = BitReader::new(&bytes);
+        assert_eq!(r.read_ue().unwrap(), 2);
+        assert_eq!(r.read_ue().unwrap(), 2);
+        assert_eq!(r.read_bits(3).unwrap(), 0);
+        assert_eq!(r.read_bits(3).unwrap(), 4);
+        assert_eq!(r.position(), bit_len);
+    }
+
+    #[test]
+    fn entry_point_offset_width_fits_size_minus_one() {
+        for (size, width) in [(1, 1), (2, 1), (256, 8), (257, 9)] {
+            let mut w = BitWriter::new();
+            entry_points(&mut w, &[vec![0xff; size], vec![0x80]]);
+            let bit_len = w.bit_len();
+            let bytes = w.finish();
+            let mut r = BitReader::new(&bytes);
+            assert_eq!(r.read_ue().unwrap(), 1);
+            assert_eq!(r.read_ue().unwrap(), width - 1, "substream size {size}");
+            assert_eq!(r.read_bits(width).unwrap(), size as u32 - 1);
+            assert_eq!(r.position(), bit_len);
+        }
+    }
 
     #[test]
     fn levels() {
