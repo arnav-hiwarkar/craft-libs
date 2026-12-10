@@ -20,8 +20,10 @@ concurrency:
   # newest push's run still tests everything before it. Every other run (a release tag, a manual
   # run, the scheduled run) gets a group of its own and is neither cancelled nor replaced while
   # queued: a release run always finishes, and the scheduled run saves the caches.
+  # Fork only: a push to xc/base is grouped like main but never cancelled, so its run finishes and
+  # saves the caches its pull requests restore; a newer push waits, and a pending one is replaced.
   group: workspace-${{ (github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'push' && github.ref == 'refs/heads/xc/base') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'push' && github.ref == 'refs/heads/xc/base' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
 jobs:
   # Whether this run needs the macOS and Windows legs, and which tests every leg runs
