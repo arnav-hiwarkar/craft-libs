@@ -45,7 +45,9 @@ pub enum Probe {
 }
 
 /// One picture, planar 4:2:0, `width` x `height` luma and half-size chroma (rounded up).
+/// `I420` feeds 8-bit sessions; a session above 8 bits takes `I420P16` at its own bit depth.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub enum InputFrame<'a> {
     I420 { y: &'a [u8], u: &'a [u8], v: &'a [u8], y_stride: usize, uv_stride: usize },
     I420P16 { y: &'a [u16], u: &'a [u16], v: &'a [u16], y_stride: usize, uv_stride: usize },
@@ -73,15 +75,17 @@ pub struct Packet {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum EngineParams {
+    /// The config and the motion-search starts the encoder is constructed with
+    /// (`Extended` is what `Encoder::new` picks).
     #[cfg(feature = "h264")]
-    H264(craft_video::h264::EncoderConfig),
+    H264(craft_video::h264::EncoderConfig, craft_video::h264::MotionSearchStarts),
     #[cfg(feature = "hevc")]
     Hevc(craft_video::hevc::EncoderConfig),
     #[cfg(feature = "av1")]
     Av1(craft_video::av1::EncoderConfig),
     #[cfg(feature = "vp9")]
     Vp9(craft_video::vp9::EncoderConfig),
-    /// For engines outside this crate, which read the request itself.
+    /// For engines outside this crate, which read [`Resolved::request`] when they open.
     Request,
 }
 
@@ -101,7 +105,8 @@ pub trait Engine: Send {
     fn delay(&self) -> u32 {
         0
     }
-    /// The decode time of the first packet when it is below zero (reorder), for an edit list.
+    /// How far the first packet's decode time lies before zero (B-frame reorder), as a positive
+    /// number of time-base ticks for an edit list; `None` until the first packet or without reorder.
     fn media_start(&self) -> Option<i64> {
         None
     }

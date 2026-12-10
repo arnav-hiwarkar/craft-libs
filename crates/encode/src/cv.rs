@@ -51,7 +51,9 @@ impl Cv {
                 rates: rates.to_vec(),
                 force_key,
                 determinism: Determinism::Bytes,
-                chunk_invariant: true,
+                // Not yet: a fresh session per chunk writes its own identification SEI and turns the
+                // chunk's first picture into a keyframe, so split output differs from one run.
+                chunk_invariant: false,
                 latency,
                 hardware: false,
                 // The encoder checks the size (and its level limits) when it opens.
@@ -78,7 +80,7 @@ impl EngineFactory for Cv {
     fn params(&self, request: &EncodeRequest) -> Result<EngineParams, String> {
         match self.caps.codec {
             #[cfg(feature = "h264")]
-            CodecId::H264 => h264_params(request).map(EngineParams::H264),
+            CodecId::H264 => h264_params(request).map(|cfg| EngineParams::H264(cfg, craft_video::h264::MotionSearchStarts::Extended)),
             #[cfg(feature = "hevc")]
             CodecId::Hevc => hevc_params(request).map(EngineParams::Hevc),
             #[cfg(feature = "av1")]
@@ -92,7 +94,9 @@ impl EngineFactory for Cv {
     fn open(&self, resolved: &Resolved) -> Result<Box<dyn Engine>, EncodeError> {
         let kind = match &resolved.params {
             #[cfg(feature = "h264")]
-            EngineParams::H264(cfg) => Kind::H264(craft_video::h264::Encoder::new(cfg.clone()).map_err(|e| self.engine_error(e))?),
+            EngineParams::H264(cfg, starts) => {
+                Kind::H264(craft_video::h264::Encoder::new_with_motion_search_starts(cfg.clone(), *starts).map_err(|e| self.engine_error(e))?)
+            }
             #[cfg(feature = "hevc")]
             EngineParams::Hevc(cfg) => Kind::Hevc(craft_video::hevc::Encoder::new(cfg.clone()).map_err(|e| self.engine_error(e))?),
             #[cfg(feature = "av1")]
@@ -101,7 +105,15 @@ impl EngineFactory for Cv {
             EngineParams::Vp9(cfg) => Kind::Vp9(craft_video::vp9::Vp9Encoder::new(cfg.clone())),
             other => return Err(self.engine_error(format!("cannot open with {other:?}"))),
         };
-        Ok(Box::new(CvEngine { id: self.caps.engine.clone(), kind, queue: VecDeque::new(), finished: false, wide: Vec::new() }))
+        Ok(Box::new(CvEngine {
+            id: self.caps.engine.clone(),
+            kind,
+            queue: VecDeque::new(),
+            finished: false,
+            first_dts: None,
+            #[cfg(any(feature = "hevc", feature = "av1"))]
+            wide: Vec::new(),
+        }))
     }
 }
 
@@ -212,15 +224,22 @@ struct CvEngine {
     kind: Kind,
     queue: VecDeque<Packet>,
     finished: bool,
+    /// The decode time of the first packet out.
+    first_dts: Option<i64>,
     /// 8-bit input widened for the 16-bit encoders.
+    #[cfg(any(feature = "hevc", feature = "av1"))]
     wide: Vec<u16>,
 }
 
-/// Planes with 16-bit samples, at the strides given (8-bit input is widened into `buf`).
+/// Planes with 16-bit samples, at the strides given. 8-bit input is widened into `buf`, and only
+/// for an 8-bit session: the encoder reads samples at its own bit depth.
 #[cfg(any(feature = "hevc", feature = "av1"))]
-fn planes16<'a>(frame: &InputFrame<'a>, buf: &'a mut Vec<u16>) -> ([&'a [u16]; 3], usize, usize) {
-    match *frame {
+fn planes16<'a>(frame: &InputFrame<'a>, bit_depth: u8, buf: &'a mut Vec<u16>) -> Result<([&'a [u16]; 3], usize, usize), EncodeError> {
+    Ok(match *frame {
         InputFrame::I420P16 { y, u, v, y_stride, uv_stride } => ([y, u, v], y_stride, uv_stride),
+        InputFrame::I420 { .. } if bit_depth > 8 => {
+            return Err(EncodeError::InvalidFrame(format!("a {bit_depth}-bit session takes I420P16 pictures")));
+        }
         InputFrame::I420 { y, u, v, y_stride, uv_stride } => {
             buf.clear();
             buf.extend(y.iter().chain(u).chain(v).map(|&s| u16::from(s)));
@@ -229,16 +248,30 @@ fn planes16<'a>(frame: &InputFrame<'a>, buf: &'a mut Vec<u16>) -> ([&'a [u16]; 3
             let (wu, wv) = rest.split_at(u.len());
             ([wy, wu, wv], y_stride, uv_stride)
         }
-    }
+    })
 }
 
 /// One plane of `w` x `h` samples copied without row padding.
 #[cfg(feature = "vp9")]
 fn packed(plane: &[u8], stride: usize, w: usize, h: usize) -> Result<Vec<u8>, EncodeError> {
-    (0..h)
-        .map(|row| plane.get(row * stride..row * stride + w).ok_or_else(|| EncodeError::InvalidFrame("a plane is shorter than the picture".into())))
-        .collect::<Result<Vec<_>, _>>()
-        .map(|rows| rows.concat())
+    let short = || EncodeError::InvalidFrame("a plane is shorter than its stride and size".into());
+    if stride < w {
+        return Err(EncodeError::InvalidFrame(format!("stride {stride} is below the width {w}")));
+    }
+    let mut out = Vec::with_capacity(w * h);
+    for row in 0..h {
+        let start = row.checked_mul(stride).ok_or_else(short)?;
+        out.extend_from_slice(plane.get(start..start.checked_add(w).ok_or_else(short)?).ok_or_else(short)?);
+    }
+    Ok(out)
+}
+
+impl CvEngine {
+    fn note_first_dts(&mut self) {
+        if self.first_dts.is_none() {
+            self.first_dts = self.queue.front().map(|p| p.dts);
+        }
+    }
 }
 
 impl Engine for CvEngine {
@@ -250,7 +283,7 @@ impl Engine for CvEngine {
             #[cfg(feature = "h264")]
             Kind::H264(enc) => {
                 if hints.force_key {
-                    return Err(EncodeError::InvalidFrame("cv.h264 cannot force a keyframe".into()));
+                    return Err(EncodeError::InvalidFrame(format!("{} cannot force a keyframe", self.id)));
                 }
                 let out = match frame {
                     InputFrame::I420 { y, u, v, y_stride, uv_stride } => {
@@ -266,9 +299,9 @@ impl Engine for CvEngine {
             #[cfg(feature = "hevc")]
             Kind::Hevc(enc) => {
                 if hints.force_key {
-                    return Err(EncodeError::InvalidFrame("cv.hevc cannot force a keyframe".into()));
+                    return Err(EncodeError::InvalidFrame(format!("{} cannot force a keyframe", self.id)));
                 }
-                let ([y, u, v], y_stride, uv_stride) = planes16(&frame, &mut self.wide);
+                let ([y, u, v], y_stride, uv_stride) = planes16(&frame, enc.config().profile.bit_depth(), &mut self.wide)?;
                 let p = enc
                     .encode_at(&craft_video::hevc::Frame { y, u, v, y_stride, uv_stride }, pts)
                     .map_err(|e| EncodeError::Engine { engine: self.id.clone(), message: e.to_string() })?;
@@ -276,7 +309,7 @@ impl Engine for CvEngine {
             }
             #[cfg(feature = "av1")]
             Kind::Av1(enc) => {
-                let ([y, u, v], y_stride, uv_stride) = planes16(&frame, &mut self.wide);
+                let ([y, u, v], y_stride, uv_stride) = planes16(&frame, enc.config().bit_depth, &mut self.wide)?;
                 let p = enc
                     .encode_with_key(&craft_video::av1::Frame { y, u, v, y_stride, uv_stride }, hints.force_key)
                     .map_err(|e| EncodeError::Engine { engine: self.id.clone(), message: e.to_string() })?;
@@ -285,7 +318,7 @@ impl Engine for CvEngine {
             #[cfg(feature = "vp9")]
             Kind::Vp9(enc) => {
                 let InputFrame::I420 { y, u, v, y_stride, uv_stride } = frame else {
-                    return Err(EncodeError::InvalidFrame("cv.vp9 takes 8-bit pictures".into()));
+                    return Err(EncodeError::InvalidFrame(format!("{} takes 8-bit pictures", self.id)));
                 };
                 let (w, h) = (enc.config().width as usize, enc.config().height as usize);
                 let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -297,6 +330,7 @@ impl Engine for CvEngine {
                 self.queue.push_back(Packet { data: f.data, pts, dts: pts, keyframe: f.key });
             }
         }
+        self.note_first_dts();
         Ok(())
     }
 
@@ -309,11 +343,16 @@ impl Engine for CvEngine {
             return Err(EncodeError::Finished);
         }
         self.finished = true;
-        #[cfg(feature = "h264")]
-        if let Kind::H264(enc) = &mut self.kind {
-            let rest = enc.flush();
-            self.queue.extend(rest.into_iter().map(|p| Packet { data: p.data, pts: p.pts, dts: p.dts, keyframe: p.keyframe }));
+        match &mut self.kind {
+            #[cfg(feature = "h264")]
+            Kind::H264(enc) => {
+                let rest = enc.flush();
+                self.queue.extend(rest.into_iter().map(|p| Packet { data: p.data, pts: p.pts, dts: p.dts, keyframe: p.keyframe }));
+            }
+            #[cfg(any(feature = "hevc", feature = "av1", feature = "vp9"))]
+            _ => {}
         }
+        self.note_first_dts();
         Ok(self.queue.drain(..).collect())
     }
 
@@ -331,10 +370,15 @@ impl Engine for CvEngine {
     }
 
     fn delay(&self) -> u32 {
-        #[cfg(feature = "h264")]
-        if let Kind::H264(enc) = &self.kind {
-            return enc.delay() as u32;
+        match &self.kind {
+            #[cfg(feature = "h264")]
+            Kind::H264(enc) => enc.delay() as u32,
+            #[cfg(any(feature = "hevc", feature = "av1", feature = "vp9"))]
+            _ => 0,
         }
-        0
+    }
+
+    fn media_start(&self) -> Option<i64> {
+        self.first_dts.filter(|&dts| dts < 0).map(|dts| -dts)
     }
 }

@@ -26,6 +26,7 @@ impl std::fmt::Display for EngineId {
 
 /// Picture layouts an engine accepts (see [`crate::InputFrame`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum PixelFormat {
     /// 8-bit planar 4:2:0.
     I420,
@@ -35,6 +36,7 @@ pub enum PixelFormat {
 
 /// How far two runs with the same input and settings agree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Determinism {
     /// The same bytes.
     Bytes,
@@ -45,7 +47,9 @@ pub enum Determinism {
 }
 
 /// An engine's capabilities. The registry declines an engine whose caps miss the request.
+/// Build one with [`Caps::new`] and set the fields that differ.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Caps {
     pub engine: EngineId,
     pub codec: CodecId,
@@ -64,4 +68,25 @@ pub struct Caps {
     pub max_size: [u32; 2],
     /// The engine's version: part of reuse keys, so a new encoder never reuses old chunks.
     pub version: String,
+}
+
+impl Caps {
+    /// A software engine for `codec` taking 8-bit I420 with no rate modes yet: no keyframe forcing,
+    /// no determinism or chunk invariance claimed, no latency, no size limit.
+    pub fn new(engine: EngineId, codec: CodecId, version: impl Into<String>) -> Caps {
+        Caps {
+            engine,
+            codec,
+            bit_depths: vec![8],
+            inputs: vec![PixelFormat::I420],
+            rates: Vec::new(),
+            force_key: false,
+            determinism: Determinism::None,
+            chunk_invariant: false,
+            latency: 0,
+            hardware: false,
+            max_size: [u32::MAX, u32::MAX],
+            version: version.into(),
+        }
+    }
 }

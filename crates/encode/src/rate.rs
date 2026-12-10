@@ -5,6 +5,7 @@ use crate::caps::Caps;
 /// How an engine spends bits. Quality values are on the engine's own scale (H.264 CRF, HEVC QP,
 /// AV1 quantizer index, VP9 quality 1–100).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum RateMode {
     /// Constant quality on the engine's own scale.
     Cq(f32),
@@ -28,6 +29,7 @@ pub enum RateMode {
 
 /// The kind of a [`RateMode`], without its numbers: what [`Caps::rates`] lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum RateKind {
     Cq,
     Crf,

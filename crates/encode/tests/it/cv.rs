@@ -1,4 +1,6 @@
-use craft_encode::{Colour, EncodeError, EncodeRequest, Engine, FrameHints, InputFrame, Packet, RateMode, Registry, register_software};
+use craft_encode::{
+    Colour, EncodeError, EncodeRequest, Engine, EngineParams, FrameHints, InputFrame, Packet, RateMode, Registry, Reuse, register_software,
+};
 use craft_media::CodecId;
 
 const W: usize = 64;
@@ -195,6 +197,8 @@ fn reordering_engine_holds_packets_until_finish_drains_them() {
     assert_eq!(pts, (0..FRAMES as i64).map(|i| i * TICK).collect::<Vec<_>>());
     assert!(packets.windows(2).all(|w| w[0].dts < w[1].dts), "decode order");
     assert!(packets[0].keyframe);
+    assert!(packets[0].dts < 0, "B-frame reorder starts decoding before zero");
+    assert_eq!(engine.media_start(), Some(-packets[0].dts));
 
     let p = picture(0);
     assert!(matches!(engine.submit(input(&p), FRAMES as i64 * TICK, &FrameHints::default()), Err(EncodeError::Finished)));
@@ -225,5 +229,57 @@ fn a_rate_mode_an_engine_lacks_is_declined() {
     match err {
         EncodeError::NoEngine { declined, .. } => assert_eq!(declined[0].engine.as_str(), "cv.hevc"),
         other => panic!("expected NoEngine, got {other:?}"),
+    }
+}
+
+#[test]
+fn filmcraft_motion_search_through_the_registry_matches_a_direct_call() {
+    use craft_video::h264;
+    let req = request(CodecId::H264, RateMode::Cbr { kbps: 600 });
+    let mut resolved = registry().resolve(&req).unwrap();
+    let EngineParams::H264(cfg, starts) = &mut resolved.params else { panic!("cv.h264 params") };
+    cfg.writer = "filmcraft-h264enc test".into();
+    *starts = h264::MotionSearchStarts::SeedAndNeighbour;
+    let cfg = cfg.clone();
+    let mut engine = resolved.open().unwrap();
+
+    let mut direct = h264::Encoder::new_with_motion_search_starts(cfg, h264::MotionSearchStarts::SeedAndNeighbour).unwrap();
+    let mut expected = Vec::new();
+    for i in 0..FRAMES {
+        let p = picture(i);
+        let f = h264::YuvFrame { y: &p[0], u: &p[1], v: &p[2], y_stride: W, uv_stride: W / 2 };
+        expected.extend(direct.encode(&f, i as i64 * TICK).unwrap());
+    }
+    expected.extend(direct.flush());
+    let expected: Vec<_> = expected.into_iter().map(|p| Packet { data: p.data, pts: p.pts, dts: p.dts, keyframe: p.keyframe }).collect();
+    assert_eq!(run(engine.as_mut()), expected);
+}
+
+#[test]
+fn software_engines_do_not_offer_chunk_reuse_yet() {
+    for codec in [CodecId::H264, CodecId::Hevc] {
+        let rate = if codec == CodecId::H264 { RateMode::Crf(23.0) } else { RateMode::Qp(30) };
+        assert_eq!(registry().resolve(&request(codec, rate)).unwrap().reuse, Reuse::No);
+    }
+}
+
+#[test]
+fn a_ten_bit_session_refuses_eight_bit_pictures() {
+    let mut req = request(CodecId::Hevc, RateMode::Qp(30));
+    req.bit_depth = 10;
+    let mut engine = registry().open(&req).unwrap().engine;
+    let p = picture(0);
+    assert!(matches!(engine.submit(input(&p), 0, &FrameHints::default()), Err(EncodeError::InvalidFrame(_))));
+    let [y, u, v] = picture(0).map(|p| p.iter().map(|&s| u16::from(s) << 2).collect::<Vec<u16>>());
+    engine.submit(InputFrame::I420P16 { y: &y, u: &u, v: &v, y_stride: W, uv_stride: W / 2 }, 0, &FrameHints::default()).unwrap();
+}
+
+#[test]
+fn a_bad_vp9_stride_is_an_invalid_frame() {
+    let mut engine = registry().open(&request(CodecId::Vp9, RateMode::Cq(70.0))).unwrap().engine;
+    let p = picture(0);
+    for y_stride in [usize::MAX, 0] {
+        let frame = InputFrame::I420 { y: &p[0], u: &p[1], v: &p[2], y_stride, uv_stride: W / 2 };
+        assert!(matches!(engine.submit(frame, 0, &FrameHints::default()), Err(EncodeError::InvalidFrame(_))));
     }
 }

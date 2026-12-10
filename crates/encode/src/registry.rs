@@ -10,6 +10,7 @@ use crate::rate::{RateMode, Reuse};
 
 /// What the output shows; engines may tune for it. One class per output.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ContentClass {
     #[default]
     Footage,
@@ -19,6 +20,7 @@ pub enum ContentClass {
 
 /// Why the output is made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Intent {
     /// A quick preview: speed first.
     Draft,
@@ -97,6 +99,8 @@ impl EncodeRequest {
 pub struct Resolved {
     pub factory: Arc<dyn EngineFactory>,
     pub engine: EngineId,
+    /// The request as resolved.
+    pub request: EncodeRequest,
     pub params: EngineParams,
     pub reuse: Reuse,
     /// Why this engine was chosen, for the export report.
@@ -108,6 +112,7 @@ impl std::fmt::Debug for Resolved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Resolved")
             .field("engine", &self.engine)
+            .field("request", &self.request)
             .field("params", &self.params)
             .field("reuse", &self.reuse)
             .field("reason", &self.reason)
@@ -222,6 +227,7 @@ impl Registry {
             Ok(params) => Some(Resolved {
                 factory: Arc::clone(factory),
                 engine: caps.engine.clone(),
+                request: request.clone(),
                 params,
                 reuse: request.rate.reuse(caps),
                 reason: format!("first registered engine for {:?} that takes the request", request.codec),

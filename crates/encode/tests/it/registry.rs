@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use craft_encode::{
     Caps, Determinism, EncodeError, EncodeRequest, Engine, EngineFactory, EngineId, EngineParams, FrameHints, HwPreference, InputFrame, Intent,
-    Packet, PixelFormat, Probe, RateKind, RateMode, Registry, Resolved, Reuse,
+    Packet, Probe, RateKind, RateMode, Registry, Resolved, Reuse,
 };
 use craft_media::{CodecId, CodecParams};
 
@@ -15,28 +15,16 @@ struct Fake {
 }
 
 fn fake(id: &str, codec: CodecId) -> Fake {
-    Fake {
-        caps: Caps {
-            engine: EngineId::new(id),
-            codec,
-            bit_depths: vec![8],
-            inputs: vec![PixelFormat::I420],
-            rates: vec![RateKind::Crf, RateKind::Vbr],
-            force_key: true,
-            determinism: Determinism::Bytes,
-            chunk_invariant: true,
-            latency: 0,
-            hardware: false,
-            max_size: [4096, 4096],
-            version: "1".into(),
-        },
-        probe: Probe::Ready,
-        decline: None,
-        open_fails: false,
-    }
+    let mut caps = Caps::new(EngineId::new(id), codec, "1");
+    caps.rates = vec![RateKind::Crf, RateKind::Vbr];
+    caps.determinism = Determinism::Bytes;
+    caps.chunk_invariant = true;
+    caps.max_size = [4096, 4096];
+    Fake { caps, probe: Probe::Ready, decline: None, open_fails: false }
 }
 
-struct Null;
+/// Opened for the request's size, which an external factory reads from `Resolved::request`.
+struct Null([u32; 2]);
 
 impl Engine for Null {
     fn submit(&mut self, _: InputFrame<'_>, _: i64, _: &FrameHints) -> Result<(), EncodeError> {
@@ -49,7 +37,7 @@ impl Engine for Null {
         Ok(Vec::new())
     }
     fn codec_params(&self) -> CodecParams {
-        CodecParams::new(CodecId::H264)
+        CodecParams::new(CodecId::H264).with_size(self.0[0], self.0[1])
     }
 }
 
@@ -67,7 +55,7 @@ impl EngineFactory for Fake {
         if self.open_fails {
             return Err(EncodeError::Engine { engine: r.engine.clone(), message: "no session".into() });
         }
-        Ok(Box::new(Null))
+        Ok(Box::new(Null(r.request.size)))
     }
 }
 
@@ -176,4 +164,13 @@ fn only_uncapped_quality_on_an_invariant_engine_is_reusable() {
     let mut variant = fake("variant", CodecId::H264);
     variant.caps.chunk_invariant = false;
     assert_eq!(registry(vec![variant]).resolve(&request()).unwrap().reuse, Reuse::No);
+}
+
+#[test]
+fn an_external_factory_opens_each_engine_for_its_own_request() {
+    let r = registry(vec![fake("h264", CodecId::H264)]);
+    let hd = r.open(&request()).unwrap();
+    let uhd = r.open(&EncodeRequest::new(CodecId::H264, 3840, 2160, (30, 1), RateMode::Crf(23.0))).unwrap();
+    assert_eq!(hd.engine.codec_params().width, Some(1920));
+    assert_eq!(uhd.engine.codec_params().width, Some(3840));
 }
