@@ -30,3 +30,7 @@ crates/theme/tests/dumps/** text eol=lf
 # The facade's [features] table is compared with the table the craft features test writes, with LF (craft test
 # integration::features): a Windows checkout must not convert its line endings.
 crates/craft/Cargo.toml text eol=lf
+
+# The vendored SVT-AV1 tree is verified byte for byte against vendor/svt-av1/SOURCE.json
+# (scripts/vendor-svt-av1.sh --check): a checkout must not convert its line endings.
+vendor/svt-av1/** -text linguist-vendored
