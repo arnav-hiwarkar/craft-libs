@@ -13,8 +13,8 @@ type Planes = [Vec<u16>; 3];
 /// Sizes with several CTU rows: cropped (200x136), one CTU wide (64x200), wider and taller (448x264).
 const SIZES: [(usize, usize); 3] = [(200, 136), (64, 200), (448, 264)];
 
-/// Picture `t` of a clip: a static left third (reused by static-block skip in P pictures) and a
-/// textured right part that pans two samples per picture, at bit depth `bd`.
+/// Picture `t` of a clip: a left third that is static in all three planes (reused by static-block
+/// skip in P pictures) and a textured right part that pans two samples per picture, at bit depth `bd`.
 fn picture(w: usize, h: usize, t: usize, bd: u32) -> Planes {
     let up = bd - 8;
     let mut p: Planes = [vec![0; w * h], vec![0; w * h / 4], vec![0; w * h / 4]];
@@ -27,7 +27,7 @@ fn picture(w: usize, h: usize, t: usize, bd: u32) -> Planes {
     }
     for y in 0..h / 2 {
         for x in 0..w / 2 {
-            let u = x + t;
+            let u = if x < w / 6 { x } else { x + t };
             p[1][y * w / 2 + x] = ((100 + (u + y) % 40) as u16) << up;
             p[2][y * w / 2 + x] = ((120 + (u * 3 + y) % 32) as u16) << up;
         }
@@ -57,17 +57,20 @@ struct Run {
     recons: Vec<Planes>,
     hvcc: Vec<u8>,
     sets: [Vec<u8>; 3],
+    /// Luma samples coded by static-block reuse over the run.
+    skipped: u64,
 }
 
 fn encode(cfg: EncoderConfig, pics: &[Planes]) -> Run {
     let (w, h) = (cfg.width as usize, cfg.height as usize);
     let mut enc = Encoder::new(cfg).unwrap();
-    let mut run = Run { w, h, packets: Vec::new(), recons: Vec::new(), hvcc: enc.hvcc(), sets: enc.parameter_sets() };
+    let mut run = Run { w, h, packets: Vec::new(), recons: Vec::new(), hvcc: enc.hvcc(), sets: enc.parameter_sets(), skipped: 0 };
     for p in pics {
         let packet = enc.encode(&Frame { y: &p[0], u: &p[1], v: &p[2], y_stride: w, uv_stride: w / 2 }).unwrap();
         run.packets.push(packet.data);
         run.recons.push(enc.last_reconstruction().unwrap().clone());
     }
+    run.skipped = enc.static_skipped_samples();
     run
 }
 
@@ -124,10 +127,12 @@ fn the_number_of_workers_does_not_change_the_bytes() {
         for (w, h) in SIZES {
             let pics = clip(w, h, bd);
             let serial = encode(config(w, h, bd, true, 1), &pics);
+            assert!(serial.skipped > 0, "{w}x{h} {bd}-bit: the static region was not reused");
             for threads in [2, 4] {
                 let par = encode(config(w, h, bd, true, threads), &pics);
                 assert!(par.packets == serial.packets, "{w}x{h} {bd}-bit: {threads} workers code other bytes than one");
                 assert!(par.recons == serial.recons, "{w}x{h} {bd}-bit: {threads} workers reconstruct another picture than one");
+                assert_eq!(par.skipped, serial.skipped, "{w}x{h} {bd}-bit: {threads} workers reuse other blocks than one");
             }
         }
     }

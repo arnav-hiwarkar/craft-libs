@@ -97,7 +97,8 @@ pub struct EncoderConfig {
     /// slightly from a non-wavefront stream (each row restarts from the contexts of the row above).
     pub wavefront: bool,
     /// CTU rows coded at once with `wavefront` and the `threads` feature, on the caller's rayon pool:
-    /// 0 = the pool's size (`RAYON_NUM_THREADS`), 1 = one row at a time. The bytes do not depend on it.
+    /// 0 = the pool's size (`RAYON_NUM_THREADS`), otherwise at most that, 1 = one row at a time. The
+    /// bytes do not depend on it.
     pub threads: usize,
 }
 
@@ -356,7 +357,8 @@ impl Encoder {
     /// CTU rows coded at once ([`EncoderConfig::threads`]).
     #[cfg(feature = "threads")]
     fn workers(&self) -> usize {
-        if self.cfg.threads == 0 { rayon::current_num_threads() } else { self.cfg.threads }
+        let pool = rayon::current_num_threads();
+        if self.cfg.threads == 0 { pool } else { self.cfg.threads.min(pool) }
     }
 
     /// Without the `threads` feature, rows are coded one at a time.

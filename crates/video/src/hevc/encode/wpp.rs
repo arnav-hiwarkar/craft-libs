@@ -91,7 +91,8 @@ fn serial(fc: &mut FrameCoder, init: Contexts) -> (Vec<Vec<u8>>, u64) {
 }
 
 /// Rows on `min(workers, rows)` rayon tasks, each with its own band coder ([`Wave::task`]).
-/// Memory: one band per task, not one picture.
+/// Memory: one band per task, not one picture, plus the four-line edges of the CTU rows above the
+/// last (a sixteenth of the picture's samples), kept until the picture is coded.
 #[cfg(feature = "threads")]
 fn parallel(fc: &mut FrameCoder, init: Contexts, workers: usize) -> (Vec<Vec<u8>>, u64) {
     let (wctb, hctb) = fc.ctus();
