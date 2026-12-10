@@ -56,6 +56,7 @@ jobs:
         run: |
           gh extension install github/gh-actions-lock --pin v0.4.1
           gh actions-lock --verify
+          bash scripts/check-actions-lock-refs.sh
       - name: Unreached Rust files
         if: matrix.leg == 2
         uses: arnav-hiwarkar/craft-common-actions/actions/unreached-rs@1d75b991611e03e9559432467b890d4b8ccba6cb
