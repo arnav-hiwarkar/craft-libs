@@ -378,7 +378,8 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_workflow_stays_shared_and_keeps_platform_gates(self):
         source = WORKFLOW.read_text()
-        self.assertIn("uses: storytold/craft-common-actions/.github/workflows/gate.yml@main", source)
+        # Fork only: the CCA fork's gate.yml (cache-save-ref).
+        self.assertIn("uses: arnav-hiwarkar/craft-common-actions/.github/workflows/gate.yml@xc/base", source)
         self.assertIn('os: \'["ubuntu-latest"]\'', source)
         self.assertIn('os: \'["windows-latest","macos-latest"]\'', source)
         self.assertIn("if: needs.platforms.outputs.platform == 'true'", source)
