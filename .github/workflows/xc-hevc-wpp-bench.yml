@@ -1,0 +1,31 @@
+name: HEVC wavefront benchmark
+
+on:
+  pull_request:
+    branches: [xc/base]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'crates/video/src/hevc/encode/**'
+      - '.github/workflows/xc-hevc-wpp-bench.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: >-
+      github.repository == 'arnav-hiwarkar/craft-libs' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'xc/P2-CL-HEVC-WPP' &&
+      contains(github.event.pull_request.labels.*.name, 'hevc-wpp-bench') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'hevc-wpp-bench')
+    uses: ./.github/workflows/bench.yml
+    with:
+      # fork xc/base with the bench example and the 4-thread adapters, without the wavefront change.
+      base-sha: f6bb962f658047eeb5a11b10da1a8487ccfbee8e
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      codec: hevc
+      fixture: footage
+      threads: '[4]'
+      # Wavefront rows change some RD decisions (row starts see the synced CABAC contexts): PHASE-2 band.
+      max-vmaf-drop: 0.1

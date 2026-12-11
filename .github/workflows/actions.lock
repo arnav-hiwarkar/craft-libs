@@ -112,6 +112,7 @@ workflows:
         - 'step-security/harden-runner@v2.24.0'
         - 'storytold/craft-common-actions@0bef64f155fcea81edbd9542381777358bfbdcf4'
     '.github/workflows/xc-av1-tiles-bench.yml': []
+    '.github/workflows/xc-hevc-wpp-bench.yml': []
     '.github/workflows/xc-quick.yml':
         - 'actions/checkout@v7.0.1'
         - 'arnav-hiwarkar/craft-common-actions@1d75b991611e03e9559432467b890d4b8ccba6cb'
