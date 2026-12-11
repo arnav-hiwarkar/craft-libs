@@ -65,6 +65,7 @@ enum Destination {
     Reserved {
         file: File,
         path: PathBuf,
+        estimated_bytes: Option<u64>,
     },
     Memory,
 }
@@ -90,13 +91,22 @@ impl OutputTxn {
     /// Publish into a freshly reserved, empty file opened for writing without append mode.
     ///
     /// The reservation and its path must be under the caller's exclusive control. Commit
-    /// writes through this handle, and the path remains an empty placeholder until then.
+    /// copies into this handle in place. The path remains an empty placeholder until commit,
+    /// and a crash during the copy can leave a partial file.
     /// On supported Unix platforms a replaced path is detected before and after publication.
     /// The caller owns the reservation and may remove the empty placeholder on failure.
     /// If the surrounding folder refuses stage creation, the system temp directory is used.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reserved(file: File, path: impl Into<PathBuf>) -> Self {
-        Self { destination: Destination::Reserved { file, path: path.into() } }
+        Self::reserved_with_estimate(file, path, None)
+    }
+
+    /// Reserve a file as in [`Self::reserved`], with the estimated export size in bytes.
+    ///
+    /// Preflight checks room for both the stage and the copy into the reservation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn reserved_with_estimate(file: File, path: impl Into<PathBuf>, estimated_bytes: Option<u64>) -> Self {
+        Self { destination: Destination::Reserved { file, path: path.into(), estimated_bytes } }
     }
 
     /// Keep output in memory and hand it to the caller on success.
@@ -116,15 +126,15 @@ impl OutputTxn {
         let storage = match self.destination {
             #[cfg(not(target_arch = "wasm32"))]
             Destination::File { path, estimated_bytes } => {
-                let target = FileTarget::resolve(path, |resolved| {
-                    // Checked publication creates a second temporary file.
-                    craft_platform::output_probe::check_output(resolved, estimated_bytes.map(|bytes| bytes.saturating_mul(2)))
-                })?;
+                let target = FileTarget::resolve(path, |resolved| check_staged_output(resolved, estimated_bytes))?;
                 Storage::File(FileStage::new(FileDestination::Replace(target))?)
             }
             #[cfg(not(target_arch = "wasm32"))]
-            Destination::Reserved { file, path } => {
-                let target = FileTarget::resolve(path, |resolved| check_reservation(resolved, &file))?;
+            Destination::Reserved { file, path, estimated_bytes } => {
+                let target = FileTarget::resolve(path, |resolved| {
+                    check_reservation(resolved, &file)?;
+                    check_staged_output(resolved, estimated_bytes)
+                })?;
                 Storage::File(FileStage::new(FileDestination::Reserved { target, file })?)
             }
             Destination::Memory => Storage::Memory(Cursor::new(Vec::new())),
@@ -335,7 +345,8 @@ impl<'a> TxnGroup<'a> {
 
     /// Collect stages returned by muxers that owned their output streams.
     ///
-    /// Open all of the stages before starting the render to preflight the whole group.
+    /// Existing replacement destinations are checked for hard-link support as the group forms.
+    /// Use [`Self::begin`] to run that check before rendering.
     pub fn from_stages(stages: impl IntoIterator<Item = Stage<'a>>) -> io::Result<Self> {
         let stages: Vec<_> = stages.into_iter().collect();
         #[cfg(not(target_arch = "wasm32"))]
@@ -348,6 +359,9 @@ impl<'a> TxnGroup<'a> {
                     if !paths.insert(normalized) {
                         return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate export destination"));
                     }
+                }
+                if let Backup::Previous(mut probe) = Backup::prepare(stage)? {
+                    probe.remove_owned()?;
                 }
             }
         }
@@ -530,6 +544,12 @@ fn output_parent(path: &Path) -> &Path {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn check_staged_output(path: &Path, estimated_bytes: Option<u64>) -> io::Result<()> {
+    // The stage coexists with its publication copy.
+    craft_platform::output_probe::check_output(path, estimated_bytes.map(|bytes| bytes.saturating_mul(2)))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn check_reservation(path: &Path, file: &File) -> io::Result<()> {
     let metadata = file.metadata()?;
     if !metadata.is_file() || metadata.len() != 0 {
@@ -599,19 +619,25 @@ impl TemporaryPath {
             remove: true,
         }
     }
+
+    fn remove_owned(&mut self) -> io::Result<()> {
+        if !self.remove {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        if !fs::symlink_metadata(&self.path).is_ok_and(|metadata| identity(&metadata) == self.file_id) {
+            return Ok(());
+        }
+        fs::remove_file(&self.path)?;
+        self.remove = false;
+        Ok(())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for TemporaryPath {
     fn drop(&mut self) {
-        if !self.remove {
-            return;
-        }
-        #[cfg(unix)]
-        if !fs::symlink_metadata(&self.path).is_ok_and(|metadata| identity(&metadata) == self.file_id) {
-            return;
-        }
-        let _ = fs::remove_file(&self.path);
+        let _ = self.remove_owned();
     }
 }
 
