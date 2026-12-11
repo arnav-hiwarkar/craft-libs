@@ -1,15 +1,17 @@
 name: xc-quick
 
-# Fork only (D47, D48): the one check a fork pull request runs, as two PARALLEL legs of one matrix
-# job (no `needs`, no result job; a red leg cancels the other). Each leg selects the tests the change reaches with the same
+# Fork only (D47, D48): the one check a fork pull request runs, as three PARALLEL legs of one matrix
+# job (no `needs`, no result job; a red leg cancels the others). Each test leg selects the tests the change reaches with the same
 # select-platforms step as workspace.yml (the crates owning a changed file, the crates that declare
 # a read of it, and every crate that depends on those; the build setup, a crate's Cargo.toml,
 # Cargo.lock or the toolchain select everything), restores the Workspace leg's rolling cache entry
 # (same gate-setup inputs, so the same key; restore only: the xc/base push saves it) and runs half
 # of the selected all-features tests (scripts/ci-workspace-tests.sh run with CRAFT_RUN_PARTITION,
 # nextest's hash partition). Leg 1 also runs the examples, doctests and the other feature sets.
-# Leg 2 also runs the Workspace lint leg's checks: the actions lockfile, unreached .rs files, the
-# workflow and test-binary scripts (rule 30), fmt, clippy -D warnings and design-lint time-bounds.
+# The lint leg runs the Workspace lint leg's checks and no tests: the actions lockfile, unreached .rs
+# files, the workflow and test-binary scripts (rule 30), fmt, clippy -D warnings and design-lint
+# time-bounds. Both test legs compile every test binary (M, #16: 11.5-15 min of a 23-35 min leg), so
+# lint gets its own runner instead of a third test partition.
 # With the repo variable XC_QUICK=1, every other workflow's jobs skip pull requests and run on the
 # xc/base push.
 on:
@@ -26,11 +28,11 @@ concurrency:
 
 jobs:
   quick:
-    name: xc-quick (${{ matrix.leg }}/2)
+    name: xc-quick (${{ matrix.leg }})
     strategy:
       fail-fast: true
       matrix:
-        leg: [1, 2]
+        leg: ["1/2", "2/2", lint]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -50,7 +52,7 @@ jobs:
           fetch-depth: 2
       # lockfile.yml's check and the Workspace lint leg's no-build checks.
       - name: Verify the actions lockfile
-        if: matrix.leg == 2
+        if: matrix.leg == 'lint'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -58,7 +60,7 @@ jobs:
           gh actions-lock --verify
           bash scripts/check-actions-lock-refs.sh
       - name: Unreached Rust files
-        if: matrix.leg == 2
+        if: matrix.leg == 'lint'
         uses: arnav-hiwarkar/craft-common-actions/actions/unreached-rs@1d75b991611e03e9559432467b890d4b8ccba6cb
         with:
           mode: diff
@@ -67,7 +69,7 @@ jobs:
             vendor/**
             crates/pdf/read-only-contract/**
       - name: Workflow and test-binary checks
-        if: matrix.leg == 2
+        if: matrix.leg == 'lint'
         run: |
           python3 scripts/test-workspace-concurrency.py
           python3 scripts/test-workspace-tests.py
@@ -126,14 +128,15 @@ jobs:
           cache-key-files: scripts/ci-test-inputs.sh
       # --keep-going: one run reports every crate's clippy errors.
       - name: fmt, clippy and time bounds
-        if: matrix.leg == 2
+        if: matrix.leg == 'lint'
         run: |
           cargo fmt --check
           cargo clippy --workspace --all-targets --all-features --locked --keep-going -- -D warnings
           cargo run --locked -q -p craft-design-lint -- time-bounds
       - name: Selected tests
+        if: matrix.leg != 'lint'
         env:
-          CRAFT_RUN_PARTITION: ${{ matrix.leg }}/2
+          CRAFT_RUN_PARTITION: ${{ matrix.leg }}
         run: bash scripts/ci-workspace-tests.sh run
       - name: Lockfile unchanged
         run: git diff --exit-code -- Cargo.lock

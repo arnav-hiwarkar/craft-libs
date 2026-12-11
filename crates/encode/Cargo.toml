@@ -1,0 +1,36 @@
+[package]
+name = "craft-encode"
+description = "One interface for the Craft video and audio encoders: an Engine trait, a registry that picks an engine for an encode request, rate modes and content classes."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+
+[lints]
+workspace = true
+
+[features]
+# Each feature registers the craft-video or craft-audio encoder of one codec; none is on by default.
+h264 = ["dep:craft-video", "craft-video/h264-encode"]
+hevc = ["dep:craft-video", "craft-video/hevc-encode"]
+av1 = ["dep:craft-video", "craft-video/av1-encode"]
+vp9 = ["dep:craft-video", "craft-video/vp9-encode"]
+aac = ["dep:craft-audio", "craft-audio/aac-encode"]
+
+[dependencies]
+craft-media = { workspace = true }
+craft-video = { workspace = true, optional = true }
+craft-audio = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The integration tests run every adapter, so `cargo test -p craft-encode` turns on every codec.
+craft-encode = { path = ".", features = ["h264", "hevc", "av1", "vp9", "aac"] }
+craft-video = { workspace = true, features = ["h264-encode", "hevc-encode", "av1-encode", "vp9-encode"] }
+craft-audio = { workspace = true, features = ["aac-encode"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
