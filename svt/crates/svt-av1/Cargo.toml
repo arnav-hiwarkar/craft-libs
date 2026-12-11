@@ -1,0 +1,25 @@
+[package]
+name = "craft-svt-av1"
+description = "Safe AV1 encoder API over the vendored SVT-AV1 (craft-svt-av1-sys)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+autotests = false
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bytemuck = "1"
+craft-svt-av1-sys.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+craft-video = { path = "../../../crates/video", default-features = false, features = ["av1-decode"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"

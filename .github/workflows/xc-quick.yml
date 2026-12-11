@@ -68,6 +68,7 @@ jobs:
             **/fixtures/**
             vendor/**
             crates/pdf/read-only-contract/**
+            svt/**
       - name: Workflow and test-binary checks
         if: matrix.leg == 'lint'
         run: |

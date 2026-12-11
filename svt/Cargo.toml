@@ -1,0 +1,32 @@
+# SVT-AV1 crates, kept out of the root workspace so its `--workspace --all-features` jobs and the
+# apps' default builds never need cmake or nasm. Build and test with `--manifest-path svt/Cargo.toml`.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+
+[workspace.dependencies]
+craft-svt-av1-sys = { path = "crates/svt-av1-sys" }
+
+# The root workspace lints, with `unsafe_code = "deny"` instead of "forbid" so the FFI modules named
+# in AGENTS.md can allow it. Keep in step with `[workspace.lints]` in the root Cargo.toml.
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "warn"
+todo = "warn"
+
+# The round-trip tests decode with craft-video; unoptimised, its AV1 decoder takes minutes.
+[profile.dev.package.craft-video]
+opt-level = 3

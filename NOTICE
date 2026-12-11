@@ -794,3 +794,23 @@ ef8864bb42bf244f0295d1c5a403b27e3d139695 (colors/gruvbox.vim), under the MIT Lic
 Pavel Pertsev. The upstream repository ships no LICENSE file; its README ("MIT/X11") and package.json
 ("license": "MIT") declare the licence, and licenses/gruvbox/LICENSE.txt holds the standard MIT text
 with that author's name and no year, since upstream gives none.
+
+AV1 patent licence
+
+craft-video (features av1, av1-decode, av1-encode), craft-image-codecs (AVIF) and the vendored
+SVT-AV1 encoder implement the AV1 format of the Alliance for Open Media (AOM). AOM grants the
+patent licence for AV1 implementations under the Alliance for Open Media Patent License 1.0; its
+text is in licenses/aom/PATENTS.txt (https://aomedia.org/license/patent-license/).
+
+SVT-AV1 encoder (svt/ workspace)
+
+vendor/svt-av1 holds a pruned, unmodified copy of SVT-AV1 v4.3.1
+(https://github.com/AOMediaCodec/SVT-AV1, commit 462771f87694e959cc1d3f9addde23d7015662e3),
+Copyright (c) the Alliance for Open Media, Intel Corporation and the other contributors named in
+its file headers, under the BSD 3-Clause Clear
+License (vendor/svt-av1/LICENSE.md) and the Alliance for Open Media Patent License 1.0
+(vendor/svt-av1/PATENTS.md). Its third_party/aom and third_party/aom_dsp files are under the BSD
+2-Clause License (vendor/svt-av1/LICENSE-BSD2.md), third_party/fastfeat under the BSD 3-Clause
+License of Edward Rosten (vendor/svt-av1/third_party/fastfeat/LICENSE) and third_party/safestringlib
+under the MIT License of Intel Corporation (vendor/svt-av1/third_party/safestringlib/LICENSE).
+Per-file hashes are in vendor/svt-av1/SOURCE.json; scripts/vendor-svt-av1.sh rebuilds the tree.
