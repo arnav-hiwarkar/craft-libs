@@ -27,6 +27,9 @@ struct State<F> {
     frames: VecDeque<(u64, F)>,
     done: bool,
     cancelled: bool,
+    /// Pushes blocked on a full queue, so tests can tell a held push from a slow one.
+    #[cfg(test)]
+    waiting_pushes: usize,
 }
 
 /// A bounded, cancellable queue of rendered frames between one renderer and one encoder,
@@ -40,7 +43,13 @@ pub struct FrameQueue<F> {
 impl<F> FrameQueue<F> {
     /// An empty queue holding at most `budget.frames_in_flight` frames.
     pub fn new(budget: RenderBudget) -> Self {
-        let state = State { frames: VecDeque::new(), done: false, cancelled: false };
+        let state = State {
+            frames: VecDeque::new(),
+            done: false,
+            cancelled: false,
+            #[cfg(test)]
+            waiting_pushes: 0,
+        };
         Self { capacity: budget.frames_in_flight.get(), state: Mutex::new(state), changed: Condvar::new() }
     }
 
@@ -91,7 +100,15 @@ impl<F> FrameQueue<F> {
     fn push(&self, index: u64, frame: F) -> Result<(), SinkError> {
         let mut state = self.lock();
         while !state.cancelled && !state.done && state.frames.len() >= self.capacity {
+            #[cfg(test)]
+            {
+                state.waiting_pushes += 1;
+            }
             state = self.wait(state);
+            #[cfg(test)]
+            {
+                state.waiting_pushes -= 1;
+            }
         }
         if state.cancelled || state.done {
             return Err(SinkError::Cancelled);
@@ -99,6 +116,11 @@ impl<F> FrameQueue<F> {
         state.frames.push_back((index, frame));
         self.changed.notify_all();
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn has_waiting_push(&self) -> bool {
+        self.lock().waiting_pushes > 0
     }
 
     /// Marks the render complete, unless a cancel already won: then the job did not finish.
@@ -146,8 +168,8 @@ impl<F> FrameSink<F> for PlanSink<'_, F> {
 
 /// Has `source` render the plan's spans into `queue`, then marks the queue finished.
 /// A render error, a refused frame or a short render cancels the queue so the encoder stops.
-/// A cancel that lands before the render is marked finished fails it as [`SinkError::Cancelled`],
-/// even when the app's renderer returned success. A queue serves one job: a second render
+/// Once every planned frame is admitted, a cancel that lands before the render is marked
+/// finished fails it as [`SinkError::Cancelled`], even when the app's renderer returned success. A queue serves one job: a second render
 /// into it is refused as [`SinkError::Cancelled`].
 pub fn render_plan<S: ExportSource + ?Sized>(source: &mut S, plan: &Plan, queue: &FrameQueue<S::Frame>) -> Result<(), S::Error> {
     let spans = plan.spans();
@@ -170,9 +192,8 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
     use std::thread;
-    use std::time::Duration;
 
     use super::{FrameQueue, RenderBudget, render_plan};
     use crate::plan::{FrameRate, Plan, plan_chunks};
@@ -284,15 +305,8 @@ mod tests {
         Ok(())
     }
 
-    #[derive(Debug, Eq, PartialEq)]
-    enum Step {
-        Pushing(u64),
-        Pushed(u64),
-    }
-
-    /// An app that reports each push before and after it, so a test can pause the consumer
-    /// while the renderer is mid-push.
-    struct Reporting(Sender<Step>);
+    /// An app that reports each frame index once its push is admitted.
+    struct Reporting(Sender<u64>);
 
     impl ExportSource for Reporting {
         type Frame = u64;
@@ -300,51 +314,63 @@ mod tests {
 
         fn render_spans(&mut self, spans: &[Span], sink: &mut dyn FrameSink<u64>) -> Result<(), SinkError> {
             for index in spans.iter().flat_map(|span| span.start..span.end) {
-                let _ = self.0.send(Step::Pushing(index));
                 sink.push(index, index)?;
-                let _ = self.0.send(Step::Pushed(index));
+                let _ = self.0.send(index);
             }
             Ok(())
         }
     }
 
-    fn wait_for(steps: &mpsc::Receiver<Step>, want: &Step) {
-        while steps.recv().is_ok_and(|step| step != *want) {}
+    /// Waits until the renderer either blocks on the full queue (`true`) or gets `index`
+    /// admitted or stops (`false`). The renderer owns the sender, so this cannot hang.
+    fn push_is_held(queue: &FrameQueue<u64>, admitted: &Receiver<u64>, index: u64) -> bool {
+        loop {
+            if queue.has_waiting_push() {
+                return true;
+            }
+            match admitted.try_recv() {
+                Ok(pushed) if pushed == index => return false,
+                Err(TryRecvError::Disconnected) => return false,
+                _ => thread::yield_now(),
+            }
+        }
     }
 
     // A full queue holds the renderer's next push until the consumer takes a frame, or
-    // refuses it once the job is cancelled. The bounded wait only limits how long a broken
-    // queue has to show itself; a correct one never sends the step it guards against.
+    // refuses it once the job is cancelled.
     #[test]
     fn a_full_queue_holds_the_next_push_until_a_pop_or_cancel() -> Result<(), Box<dyn std::error::Error>> {
         let plan = plan(Span::new(0, 3))?;
         for cancel in [false, true] {
             let queue = bounded(2);
-            let (send, steps) = mpsc::channel();
-            let mut app = Reporting(send);
+            let (send, admitted) = mpsc::channel();
+            let app = Reporting(send);
+            let (plan, queue) = (&plan, &queue);
             let (result, held, freed, taken) = thread::scope(|scope| {
-                let render = scope.spawn(|| render_plan(&mut app, &plan, &queue));
-                wait_for(&steps, &Step::Pushing(2));
-                let held = steps.recv_timeout(Duration::from_millis(200));
+                let render = scope.spawn(move || {
+                    let mut app = app;
+                    render_plan(&mut app, plan, queue)
+                });
+                let held = push_is_held(queue, &admitted, 2);
                 let mut taken = Vec::new();
                 let freed = if cancel {
                     queue.cancel();
                     None
                 } else {
                     taken.extend(queue.pop());
-                    Some(steps.recv())
+                    Some(admitted.iter().any(|pushed| pushed == 2))
                 };
                 taken.extend(std::iter::from_fn(|| queue.pop()));
                 (render.join(), held, freed, taken)
             });
             let result = result.map_err(|_| "render thread panicked")?;
-            assert_eq!(held, Err(RecvTimeoutError::Timeout), "a push went past the full budget");
+            assert!(held, "a push went past the full budget");
             if cancel {
                 assert_eq!(result, Err(SinkError::Cancelled));
                 assert!(taken.is_empty());
-                assert!(steps.try_iter().all(|step| step != Step::Pushed(2)), "the held frame was admitted after the cancel");
+                assert!(admitted.try_iter().all(|pushed| pushed != 2), "the held frame was admitted after the cancel");
             } else {
-                assert_eq!(freed, Some(Ok(Step::Pushed(2))), "a pop frees a slot for the held push");
+                assert_eq!(freed, Some(true), "a pop frees a slot for the held push");
                 assert_eq!(result, Ok(()));
                 assert_eq!(taken, [(0, 0), (1, 1), (2, 2)]);
             }
