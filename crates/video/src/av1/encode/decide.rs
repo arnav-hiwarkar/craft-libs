@@ -165,77 +165,29 @@ struct Snapshot {
     decoded: [[[bool; 16]; 16]; 3],
 }
 
-pub(crate) struct Decider<'a> {
+/// Inputs shared by every tile of one frame: the frame-wide source, the reference, the
+/// half-sample cache of the reference luma and the static-block map.
+pub(crate) struct FrameCtx<'a> {
     pub g: &'a FrameGeom,
     pub bd: u32,
+    pub qidx: u8,
     pub intra_only: bool,
     pub src: &'a [Plane; 3],
-    pub rec: [Plane; 3],
     pub refr: Option<&'a RefFrame>,
-    decoded: Box<[[[bool; 35]; 35]; 3]>,
-    /// Decision motion vectors per 4x4 (search candidates).
-    pub mvs: Vec<[i32; 2]>,
-    dc_q: f32,
-    ac_q: f32,
-    dc_qi: i64,
-    ac_qi: i64,
-    /// Smallest magnitude that quantises to a non-zero level, `[dc, ac][intra]`.
-    dead_zone: [[f32; 2]; 2],
-    lambda: f64,
-    lambda_sad: f64,
     /// Half-sample interpolations of the reference luma (visible area): (8, 0), (0, 8), (8, 8).
     half: [Vec<u16>; 3],
-    /// Transform buffers, taken out while a block is being tried (see `code_tx`).
-    scratch: Option<Box<TxScratch>>,
     /// Per 8x8 luma block of the padded frame (with its two 4x4 chroma blocks): the source equals
     /// the source of `refr`. Empty when static skipping is off (see `set_previous_source`).
     static8: Vec<bool>,
-    /// Visible luma samples coded as static skip blocks so far (blocks of a discarded split are
-    /// taken back out).
-    pub static_samples: u64,
 }
 
-const MODE_BITS_INTRA: f64 = 3.0;
-/// Dead-zone quantiser rounding offsets (below one half) for inter and intra blocks.
-const INTER_RND: f32 = 0.30;
-const INTRA_RND: f32 = 0.38;
-
-impl<'a> Decider<'a> {
+impl<'a> FrameCtx<'a> {
     pub fn new(g: &'a FrameGeom, bd: u32, qidx: u8, intra_only: bool, src: &'a [Plane; 3], refr: Option<&'a RefFrame>) -> Self {
-        let bdi = ((bd - 8) >> 1) as usize;
-        let dc_qi = DC_QLOOKUP[bdi][qidx as usize] as i64;
-        let ac_qi = AC_QLOOKUP[bdi][qidx as usize] as i64;
-        // Lagrangian multiplier in squared-sample units of the coded bit depth.
-        let step = ac_qi as f64 / 8.0;
-        let lambda = 0.25 * step * step;
-        let rec = std::array::from_fn(|p| {
-            let (w, h) = g.padded(p);
-            Plane::new(w, h)
-        });
-        Decider {
-            g,
-            bd,
-            intra_only,
-            src,
-            rec,
-            refr,
-            decoded: Box::new([[[false; 35]; 35]; 3]),
-            mvs: vec![[0, 0]; g.mi_cols * g.mi_rows],
-            dc_q: dc_qi as f32,
-            ac_q: ac_qi as f32,
-            dc_qi,
-            ac_qi,
-            dead_zone: [dc_qi, ac_qi].map(|q| [INTER_RND, INTRA_RND].map(|rnd| zero_threshold(q as f32, rnd))),
-            lambda,
-            lambda_sad: lambda.sqrt(),
-            half: match refr {
-                Some(rf) => half_planes(&rf.planes[0], g.width, g.height, bd),
-                None => Default::default(),
-            },
-            scratch: None,
-            static8: Vec::new(),
-            static_samples: 0,
-        }
+        let half = match refr {
+            Some(rf) => half_planes(&rf.planes[0], g.width, g.height, bd),
+            None => Default::default(),
+        };
+        FrameCtx { g, bd, qidx, intra_only, src, refr, half, static8: Vec::new() }
     }
 
     /// Enables static skipping: `prev` is the source `refr` was reconstructed from. Every 8x8
@@ -265,14 +217,108 @@ impl<'a> Decider<'a> {
         }
         self.static8 = map;
     }
+}
+
+/// Decides one tile. `g` is the tile's own geometry (its visible size, MI and superblock
+/// counts) and block positions (r, c) are tile-local; `origin` is the tile's [MI row, MI col]
+/// in the frame. Intra edges, neighbour motion vectors, the reconstruction and the BlockDecoded
+/// flags stay inside the tile, as the decoder's do; the source, the reference, its motion
+/// vectors and the half-sample cache are frame-wide and read at frame positions.
+pub(crate) struct Decider<'a> {
+    pub g: &'a FrameGeom,
+    frame: &'a FrameGeom,
+    /// Luma sample position of the tile in the frame, [x, y].
+    origin_px: [usize; 2],
+    origin: [usize; 2],
+    pub bd: u32,
+    pub intra_only: bool,
+    src: &'a [Plane; 3],
+    pub rec: [Plane; 3],
+    pub refr: Option<&'a RefFrame>,
+    decoded: Box<[[[bool; 35]; 35]; 3]>,
+    /// Decision motion vectors per 4x4 (search candidates).
+    pub mvs: Vec<[i32; 2]>,
+    dc_q: f32,
+    ac_q: f32,
+    dc_qi: i64,
+    ac_qi: i64,
+    /// Smallest magnitude that quantises to a non-zero level, `[dc, ac][intra]`.
+    dead_zone: [[f32; 2]; 2],
+    lambda: f64,
+    lambda_sad: f64,
+    /// See [`FrameCtx`].
+    half: &'a [Vec<u16>; 3],
+    /// Transform buffers, taken out while a block is being tried (see `code_tx`).
+    scratch: Option<Box<TxScratch>>,
+    /// See [`FrameCtx`] (frame-wide, indexed at frame positions).
+    static8: &'a [bool],
+    /// Visible luma samples coded as static skip blocks so far (blocks of a discarded split are
+    /// taken back out).
+    pub static_samples: u64,
+}
+
+const MODE_BITS_INTRA: f64 = 3.0;
+/// Dead-zone quantiser rounding offsets (below one half) for inter and intra blocks.
+const INTER_RND: f32 = 0.30;
+const INTRA_RND: f32 = 0.38;
+
+impl<'a> Decider<'a> {
+    pub fn new(ctx: &'a FrameCtx<'a>, g: &'a FrameGeom, origin: [usize; 2]) -> Self {
+        let FrameCtx { bd, qidx, intra_only, src, refr, .. } = *ctx;
+        let bdi = ((bd - 8) >> 1) as usize;
+        let dc_qi = DC_QLOOKUP[bdi][qidx as usize] as i64;
+        let ac_qi = AC_QLOOKUP[bdi][qidx as usize] as i64;
+        // Lagrangian multiplier in squared-sample units of the coded bit depth.
+        let step = ac_qi as f64 / 8.0;
+        let lambda = 0.25 * step * step;
+        let rec = std::array::from_fn(|p| {
+            let (w, h) = g.padded(p);
+            Plane::new(w, h)
+        });
+        Decider {
+            g,
+            frame: ctx.g,
+            origin_px: [origin[1] * 4, origin[0] * 4],
+            origin,
+            bd,
+            intra_only,
+            src,
+            rec,
+            refr,
+            decoded: Box::new([[[false; 35]; 35]; 3]),
+            mvs: vec![[0, 0]; g.mi_cols * g.mi_rows],
+            dc_q: dc_qi as f32,
+            ac_q: ac_qi as f32,
+            dc_qi,
+            ac_qi,
+            dead_zone: [dc_qi, ac_qi].map(|q| [INTER_RND, INTRA_RND].map(|rnd| zero_threshold(q as f32, rnd))),
+            lambda,
+            lambda_sad: lambda.sqrt(),
+            half: &ctx.half,
+            scratch: None,
+            static8: &ctx.static8,
+            static_samples: 0,
+        }
+    }
+
+    /// Row `y` of plane `p` of the source, from the tile's left edge (tile-local `y`).
+    fn src_row(&self, p: usize, y: usize) -> &[u16] {
+        let s = (p > 0) as usize;
+        &self.src[p].row(y + (self.origin_px[1] >> s))[self.origin_px[0] >> s..]
+    }
+
+    /// The frame position of the tile-local sample (x, y) of a plane with subsampling `s`.
+    fn frame_pos(&self, s: usize, x: usize, y: usize) -> (usize, usize) {
+        (x + (self.origin_px[0] >> s), y + (self.origin_px[1] >> s))
+    }
 
     /// Whether every 8x8 block of the block at (r, c) is static.
     fn is_static(&self, r: usize, c: usize, n4: usize) -> bool {
         if self.static8.is_empty() {
             return false;
         }
-        let cols = self.g.padded(0).0 / 8;
-        let (r8, c8, n8) = (r / 2, c / 2, (n4 / 2).max(1));
+        let cols = self.frame.padded(0).0 / 8;
+        let (r8, c8, n8) = ((self.origin[0] + r) / 2, (self.origin[1] + c) / 2, (n4 / 2).max(1));
         (r8..r8 + n8).all(|y| self.static8.get(y * cols + c8..y * cols + c8 + n8).is_some_and(|row| row.iter().all(|&s| s)))
     }
 
@@ -592,12 +638,23 @@ impl<'a> Decider<'a> {
         let mut dist = 0.0;
         for p in 0..3 {
             let s = (p > 0) as usize;
-            let (vw, vh) = self.g.visible(p);
+            let (vw, vh) = self.frame.visible(p);
             let pn = n >> s;
             let (x, y) = ((c * 4) >> s, (r * 4) >> s);
+            let (fx, fy) = self.frame_pos(s, x, y);
             predict_inter(
                 &refr.planes[p],
-                &InterBlock { last_x: vw as i32 - 1, last_y: vh as i32 - 1, x, y, width: pn, height: pn, mv, subsampling: s, bit_depth: self.bd },
+                &InterBlock {
+                    last_x: vw as i32 - 1,
+                    last_y: vh as i32 - 1,
+                    x: fx,
+                    y: fy,
+                    width: pn,
+                    height: pn,
+                    mv,
+                    subsampling: s,
+                    bit_depth: self.bd,
+                },
                 &mut pred[..pn * pn],
             );
             if bsize == BLOCK_64X64 {
@@ -646,16 +703,17 @@ impl<'a> Decider<'a> {
         let mut dist = 0.0;
         for p in 0..3 {
             let s = (p > 0) as usize;
-            let (vw, vh) = self.g.visible(p);
+            let (vw, vh) = self.frame.visible(p);
             let pn = n >> s;
             let (x, y) = ((c * 4) >> s, (r * 4) >> s);
+            let (fx, fy) = self.frame_pos(s, x, y);
             predict_inter(
                 &refr.planes[p],
                 &InterBlock {
                     last_x: vw as i32 - 1,
                     last_y: vh as i32 - 1,
-                    x,
-                    y,
+                    x: fx,
+                    y: fy,
                     width: pn,
                     height: pn,
                     mv: [0, 0],
@@ -698,9 +756,11 @@ impl<'a> Decider<'a> {
         if let Some(p) = parent_mv {
             cands.push(p);
         }
-        cands.push(refr.mvs[r * g.mi_cols + c]);
-        let (x0, y0) = ((c * 4) as i32, (r * 4) as i32);
-        let (w, h) = (g.width as i32, g.height as i32);
+        let (fr, fc) = (self.origin[0] + r, self.origin[1] + c);
+        cands.push(refr.mvs[fr * self.frame.mi_cols + fc]);
+        // the reference and its limits are frame-wide
+        let (x0, y0) = ((fc * 4) as i32, (fr * 4) as i32);
+        let (w, h) = (self.frame.width as i32, self.frame.height as i32);
         // keep the referenced block within 64 samples of the picture
         let lim_x = (-x0 - n as i32 - 64, w - x0 + 64);
         let lim_y = (-y0 - n as i32 - 64, h - y0 + 64);
@@ -765,7 +825,7 @@ impl<'a> Decider<'a> {
         // half- then quarter-sample refinement (plus the exact neighbour candidates)
         let mut buf = vec![0u16; n * n];
         let sub_cost = |m: [i32; 2], buf: &mut Vec<u16>, bound: f64| -> f64 {
-            self.search_block(&refr.planes[0], m, c * 4, r * 4, n, buf);
+            self.search_block(&refr.planes[0], m, fc * 4, fr * 4, n, buf);
             let lb = self.lambda_sad * mv_bits(m);
             self.sad_bounded(0, [c * 4, r * 4], n, buf, [lb, bound]) as f64 + lb
         };
@@ -801,8 +861,9 @@ impl<'a> Decider<'a> {
 
     /// Approximate luma prediction for motion search: exact at whole and half-sample
     /// positions (precomputed planes), averaged neighbours at quarter-sample positions.
+    /// (x, y) is the frame position of the block.
     fn search_block(&self, ref_luma: &Plane, mv: [i32; 2], x: usize, y: usize, n: usize, out: &mut [u16]) {
-        let (w, h) = (self.g.width as i32, self.g.height as i32);
+        let (w, h) = (self.frame.width as i32, self.frame.height as i32);
         // per axis: up to two (integer offset, half) taps
         let axis = |v: i32| -> ([(i32, bool); 2], usize) {
             let p = 2 * v; // 1/16 units
@@ -829,8 +890,8 @@ impl<'a> Decider<'a> {
                 (true, true) => self.half[2][sy * w as usize + sx],
             }
         };
-        let vw = n.min(self.g.width.saturating_sub(x));
-        let vh = n.min(self.g.height.saturating_sub(y));
+        let vw = n.min(self.frame.width.saturating_sub(x));
+        let vh = n.min(self.frame.height.saturating_sub(y));
         // fast path: every tap inside the picture
         let (x0, y0) = (x as i32, y as i32);
         let inside = (0..taps).all(|k| {
@@ -874,18 +935,17 @@ impl<'a> Decider<'a> {
         }
     }
 
-    /// SAD of the source block at (x, y) (luma) against the reference block at (rx, ry).
-    /// Stops after a row once `sad + lb >= bound` (the cost can no longer win).
+    /// SAD of the source block at tile position (x, y) (luma) against the reference block at
+    /// frame position (rx, ry). Stops after a row once `sad + lb >= bound` (the cost can no
+    /// longer win).
     fn sad_ref(&self, refp: &Plane, [rx, ry]: [i32; 2], [x, y]: [usize; 2], n: usize, [lb, bound]: [f64; 2]) -> u64 {
-        let (vw, vh) = (self.g.width, self.g.height);
-        let w = n.min(vw.saturating_sub(x));
-        let h = n.min(vh.saturating_sub(y));
-        let src = &self.src[0];
-        let (lx, ly) = (vw as i32 - 1, vh as i32 - 1);
+        let w = n.min(self.g.width.saturating_sub(x));
+        let h = n.min(self.g.height.saturating_sub(y));
+        let (lx, ly) = (self.frame.width as i32 - 1, self.frame.height as i32 - 1);
         let mut sad = 0u64;
         let inside = rx >= 0 && ry >= 0 && rx + w as i32 - 1 <= lx && ry + h as i32 - 1 <= ly;
         for i in 0..h {
-            let s = &src.row(y + i)[x..x + w];
+            let s = &self.src_row(0, y + i)[x..x + w];
             let rr = refp.row((ry + i as i32).clamp(0, ly) as usize);
             if inside {
                 let rrow = &rr[rx as usize..rx as usize + w];
@@ -909,10 +969,9 @@ impl<'a> Decider<'a> {
         let (vw, vh) = self.g.visible(p);
         let w = n.min(vw.saturating_sub(x));
         let h = n.min(vh.saturating_sub(y));
-        let src = &self.src[p];
         let mut s = 0u64;
         for i in 0..h {
-            let row = &src.row(y + i)[x..x + w];
+            let row = &self.src_row(p, y + i)[x..x + w];
             s += row.iter().zip(&pred[i * n..i * n + w]).map(|(&a, &b)| (a as i32 - b as i32).unsigned_abs()).sum::<u32>() as u64;
             if s as f64 + lb >= bound {
                 return s;
@@ -929,13 +988,12 @@ impl<'a> Decider<'a> {
 
     /// `satd` with K x K Hadamard sub-blocks (fixed sizes so the butterflies vectorise).
     fn satd_k<const K: usize>(&self, p: usize, x: usize, y: usize, n: usize, pred: &[u16]) -> u64 {
-        let src = &self.src[p];
         let mut total = 0u64;
         for by in (0..n).step_by(K) {
             for bx in (0..n).step_by(K) {
                 let mut d = [[0i32; K]; K];
                 for (i, di) in d.iter_mut().enumerate() {
-                    let row = &src.row(y + by + i)[x + bx..x + bx + K];
+                    let row = &self.src_row(p, y + by + i)[x + bx..x + bx + K];
                     let pr = &pred[(by + i) * n + bx..(by + i) * n + bx + K];
                     for j in 0..K {
                         di[j] = row[j] as i32 - pr[j] as i32;
@@ -971,10 +1029,9 @@ impl<'a> Decider<'a> {
         let (vw, vh) = self.g.visible(p);
         let w = n.min(vw.saturating_sub(x));
         let h = n.min(vh.saturating_sub(y));
-        let src = &self.src[p];
         let mut s = 0u64;
         for i in 0..h {
-            let row = &src.row(y + i)[x..x + w];
+            let row = &self.src_row(p, y + i)[x..x + w];
             s += row
                 .iter()
                 .zip(&blk[i * n..i * n + w])
@@ -1016,11 +1073,10 @@ impl<'a> Decider<'a> {
         let nn = n * n;
         let tx_sz = tx_size_for(log2);
         let bd = self.bd;
-        let src = &self.src[p];
         let TxScratch { res, coef, levels, deq, resid, recon } = sc;
         let (res, coef, levels) = (&mut res[..nn], &mut coef[..nn], &mut levels[..nn]);
         for i in 0..n {
-            let row = &src.row(y + i)[x..x + n];
+            let row = &self.src_row(p, y + i)[x..x + n];
             for j in 0..n {
                 res[i * n + j] = row[j] as i32 - pred[i * n + j] as i32;
             }
@@ -1261,7 +1317,8 @@ mod tests {
                 p
             };
             let src = [mk(128, 128), mk(64, 64), mk(64, 64)];
-            let dec = Decider::new(&g, bd, 100, true, &src, None);
+            let ctx = FrameCtx::new(&g, bd, 100, true, &src, None);
+            let dec = Decider::new(&ctx, &g, [0, 0]);
             for n in [4usize, 8, 16, 32] {
                 let pred: Vec<u16> = (0..n * n).map(|_| (next() % (max + 1)) as u16).collect();
                 for (p, x, y) in [(0, 0, 0), (0, 32, 40), (1, 8, 4)] {
@@ -1289,7 +1346,8 @@ mod tests {
         let g = FrameGeom::new(256, 256);
         let mut next = xorshift(0x2545_f491_4f6c_dd1d);
         let src = [Plane::new(256, 256), Plane::new(128, 128), Plane::new(128, 128)];
-        let mut dec = Decider::new(&g, 8, 100, true, &src, None);
+        let ctx = FrameCtx::new(&g, 8, 100, true, &src, None);
+        let mut dec = Decider::new(&ctx, &g, [0, 0]);
         for random_start in [false, true] {
             for n4 in [1usize, 2, 4, 8, 16] {
                 for sb in [0usize, 16] {
@@ -1342,7 +1400,8 @@ mod tests {
         let src = [mk(128, 128), mk(64, 64), mk(64, 64)];
         let refp = mk(128, 128);
         let mut next = xorshift(0x1234_5678_9abc_def1);
-        let dec = Decider::new(&g, 8, 100, false, &src, None);
+        let ctx = FrameCtx::new(&g, 8, 100, false, &src, None);
+        let dec = Decider::new(&ctx, &g, [0, 0]);
         for n in [4usize, 8, 16, 32] {
             for (x, y, rx, ry) in [(0usize, 0usize, 0i32, 0i32), (32, 40, 29, 43), (96, 72, 90, 70), (8, 8, -5, -3)] {
                 let full_ref = dec.sad_ref(&refp, [rx, ry], [x, y], n, [0.0, f64::INFINITY]);
