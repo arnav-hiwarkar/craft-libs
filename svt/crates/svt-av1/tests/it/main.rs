@@ -174,7 +174,7 @@ fn an_encoder_dropped_by_a_panic_leaves_the_slot_free() {
         encoder.send(&frame, false).expect("send");
         std::panic::panic_any(QueuedPicture);
     });
-    let payload = unwound.err().expect("the closure unwinds");
+    let payload = unwound.expect_err("the closure unwinds");
     assert!(payload.is::<QueuedPicture>(), "unwound from the deliberate panic, after the picture was sent");
     drop(Encoder::open(&fast(W, H, BitDepth::Eight)).expect("open after the panic"));
 }
