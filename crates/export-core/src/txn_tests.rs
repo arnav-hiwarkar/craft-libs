@@ -406,7 +406,9 @@ fn moov_with(chunk_offsets: &[u32]) -> Vec<u8> {
 fn chunk_offsets(moov: &[u8]) -> Vec<u32> {
     assert_eq!(&moov[4..8], b"moov");
     assert_eq!(&moov[12..16], b"stco");
-    moov[24..].chunks_exact(4).map(|offset| u32::from_be_bytes([offset[0], offset[1], offset[2], offset[3]])).collect()
+    let (offsets, rest) = moov[24..].as_chunks::<4>();
+    assert!(rest.is_empty(), "stco entries are whole u32s");
+    offsets.iter().map(|offset| u32::from_be_bytes(*offset)).collect()
 }
 
 /// Top-level boxes as (kind, start, length).
