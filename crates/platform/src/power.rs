@@ -172,12 +172,16 @@ mod native {
     pub(super) fn sample() -> PowerState {
         PowerState {
             on_battery: on_battery(Path::new("/sys/class/power_supply")),
-            low_power_mode: std::fs::read_to_string("/sys/firmware/acpi/platform_profile").ok().map(|p| p.trim() == "low-power"),
+            low_power_mode: low_power_mode(Path::new("/sys/firmware/acpi/platform_profile")),
             thermal: None,
         }
     }
 
-    /// On battery when a battery is discharging and no mains or USB supply is online. Returns
+    pub(super) fn low_power_mode(profile: &Path) -> Option<bool> {
+        std::fs::read_to_string(profile).ok().map(|value| value.trim() == "low-power")
+    }
+
+    /// On battery when a system battery is discharging and no mains or USB supply is online. Returns
     /// unknown when the available readings identify neither source.
     pub(super) fn on_battery(supplies: &Path) -> Option<bool> {
         let read = |dir: &Path, name: &str| std::fs::read_to_string(dir.join(name)).map(|s| s.trim().to_owned()).unwrap_or_default();
@@ -186,7 +190,7 @@ mod native {
         for entry in std::fs::read_dir(supplies).ok()?.flatten() {
             let dir = entry.path();
             match read(&dir, "type").as_str() {
-                "Battery" => discharging |= read(&dir, "status") == "Discharging",
+                "Battery" if read(&dir, "scope") != "Device" => discharging |= read(&dir, "status") == "Discharging",
                 kind if kind == "Mains" || kind.starts_with("USB") => external |= read(&dir, "online") == "1",
                 _ => {}
             }
@@ -259,12 +263,19 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
-    fn unknown_telemetry_reads_as_none_not_false() {
-        let unknown = PowerState::default();
-        assert_eq!((unknown.on_battery, unknown.low_power_mode, unknown.thermal), (None, None, None));
-        // a real sample on this machine never panics and fills only what the OS answers
-        let _ = super::sample();
+    fn linux_platform_profile_distinguishes_unknown_and_balanced() -> std::io::Result<()> {
+        use super::native::low_power_mode;
+
+        let dir = craft_testkit::TempDir::new("power-profile")?;
+        let profile = dir.file("platform_profile")?;
+        assert_eq!(low_power_mode(&profile), None);
+        std::fs::write(&profile, "balanced\n")?;
+        assert_eq!(low_power_mode(&profile), Some(false));
+        std::fs::write(&profile, "low-power\n")?;
+        assert_eq!(low_power_mode(&profile), Some(true));
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
@@ -275,6 +286,12 @@ mod tests {
         let dir = craft_testkit::TempDir::new("power-supply")?;
         let battery = dir.file("BAT0")?;
         let mains = dir.file("AC")?;
+        let peripheral = dir.file("mouse")?;
+        assert_eq!(on_battery(dir.path()), None);
+        std::fs::create_dir(&peripheral)?;
+        std::fs::write(peripheral.join("type"), "Battery\n")?;
+        std::fs::write(peripheral.join("scope"), "Device\n")?;
+        std::fs::write(peripheral.join("status"), "Discharging\n")?;
         assert_eq!(on_battery(dir.path()), None);
         std::fs::create_dir(&battery)?;
         std::fs::write(battery.join("type"), "Battery\n")?;

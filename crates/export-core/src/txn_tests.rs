@@ -523,3 +523,20 @@ fn a_replaced_reserved_path_keeps_the_replacement() -> io::Result<()> {
     assert_eq!(fs::read(&path)?, b"new owner");
     Ok(())
 }
+
+#[test]
+fn a_group_can_commit_stages_returned_by_owning_muxers() -> io::Result<()> {
+    let dir = TempDir::new("group-owned")?;
+    let path = dir.file("clip.mxf")?;
+    let cancelled = AtomicBool::new(false);
+    let mut file = OutputTxn::file(&path, None).begin(&cancelled)?;
+    let mut memory = OutputTxn::memory().begin(&cancelled)?;
+    file.write_all(b"picture")?;
+    memory.write_all(b"sound")?;
+
+    let committed = TxnGroup::from_stages([file, memory])?.commit()?;
+    assert_eq!(fs::read(&path)?, b"picture");
+    assert!(committed[0].memory_bytes.is_none());
+    assert_eq!(committed[1].memory_bytes.as_deref(), Some(b"sound".as_slice()));
+    Ok(())
+}

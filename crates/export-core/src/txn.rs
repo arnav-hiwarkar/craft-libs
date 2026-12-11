@@ -46,10 +46,7 @@ impl Cancellation<'_> {
             CancellationFlag::Borrowed(flag) => *flag,
             CancellationFlag::Owned(flag) => flag.as_ref(),
         };
-        if flag.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "export cancelled"));
-        }
-        Ok(())
+        check_cancelled(flag)
     }
 }
 
@@ -83,7 +80,8 @@ pub struct Committed<T> {
 
 impl OutputTxn {
     /// Stage output beside `path` and atomically replace the destination on success.
-    /// The optional estimate is the full size of the export in bytes.
+    /// The optional estimate is the full size of the export in bytes. `write` needs one
+    /// stage of that size. `begin` also needs space for the checked publication copy.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn file(path: impl Into<PathBuf>, estimated_bytes: Option<u64>) -> Self {
         Self { destination: Destination::File { path: path.into(), estimated_bytes } }
@@ -109,7 +107,8 @@ impl OutputTxn {
     /// Check the destination and open a stage before rendering starts.
     ///
     /// The returned stream can be read, written and sought between rendering steps.
-    /// Dropping it discards the stage. Abrupt process exit can leave a temporary file
+    /// Ordinary files are copied from the stage into checked atomic publication at commit.
+    /// Dropping the stream discards the stage. Abrupt process exit can leave a temporary file
     /// recoverable via `craft_atomic::sweep_temp_files` once the workers stop.
     pub fn begin<'a>(self, cancelled: impl Into<Cancellation<'a>>) -> io::Result<Stage<'a>> {
         let cancelled = cancelled.into();
@@ -136,15 +135,97 @@ impl OutputTxn {
 
     /// Run the writer and publish its completed output.
     ///
-    /// File pre-flight and stage creation run before `encode`. A writer error or panic
-    /// discards the stage. A long callback should check the flag at its normal cancellation
-    /// points.
+    /// File pre-flight and stage creation run before `encode`. Cancellation observed
+    /// before publication returns `Interrupted`. A long encoder callback should also
+    /// check the flag at its normal cancellation points. File publication is the rename
+    /// and cancellation observed after it cannot undo it.
+    ///
+    /// A writer error or panic discards the stage, preserving the destination.
+    /// Abrupt process exit preserves the destination and can leave an orphan stage.
+    /// A caller that owns the output directory can recover it with
+    /// `craft_atomic::sweep_temp_files` after the workers stop or with an appropriate
+    /// minimum age. A rename followed by failed directory flush is identifiable with
+    /// `craft_atomic::written_but_not_flushed`.
     pub fn write<T>(self, cancelled: &AtomicBool, encode: impl FnOnce(&mut dyn OutputWriter) -> io::Result<T>) -> io::Result<Committed<T>> {
-        let mut stage = self.begin(cancelled)?;
-        let value = encode(&mut stage)?;
-        let committed = stage.commit()?;
-        Ok(Committed { value, memory_bytes: committed.memory_bytes })
+        check_cancelled(cancelled)?;
+        match self.destination {
+            #[cfg(not(target_arch = "wasm32"))]
+            Destination::File { path, estimated_bytes } => write_file(path, estimated_bytes, cancelled, encode),
+            #[cfg(not(target_arch = "wasm32"))]
+            destination @ Destination::Reserved { .. } => {
+                let mut stage = Self { destination }.begin(cancelled)?;
+                let value = encode(&mut stage)?;
+                let committed = stage.commit()?;
+                Ok(Committed { value, memory_bytes: committed.memory_bytes })
+            }
+            Destination::Memory => {
+                let mut buffer = Cursor::new(Vec::new());
+                let value = encode(&mut buffer)?;
+                check_cancelled(cancelled)?;
+                Ok(Committed { value, memory_bytes: Some(buffer.into_inner()) })
+            }
+        }
     }
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> io::Result<()> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "export cancelled"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_file<T>(
+    path: PathBuf,
+    estimated_bytes: Option<u64>,
+    cancelled: &AtomicBool,
+    encode: impl FnOnce(&mut dyn OutputWriter) -> io::Result<T>,
+) -> io::Result<Committed<T>> {
+    use std::cell::Cell;
+    use std::io::BufWriter;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+    let estimate = Cell::new(estimated_bytes);
+    let mut value = None;
+    let mut panic = None;
+    let write = craft_atomic::atomic_write_checked(
+        &path,
+        |file| match catch_unwind(AssertUnwindSafe(|| {
+            check_cancelled(cancelled)?;
+            let mut writer = BufWriter::new(file);
+            let result = encode(&mut writer).and_then(|value| {
+                check_cancelled(cancelled)?;
+                writer.flush()?;
+                Ok(value)
+            });
+            // On failure the encoder may have left buffered bytes. Discard them before cleanup.
+            let _ = writer.into_parts();
+            result
+        })) {
+            Ok(result) => {
+                value = Some(result?);
+                Ok(())
+            }
+            Err(payload) => {
+                // Return through atomic's normal error path to remove the stage, then unwind.
+                panic = Some(payload);
+                Err(io::Error::other("export writer panicked"))
+            }
+        },
+        |resolved| {
+            check_cancelled(cancelled)?;
+            // Recheck access at commit. The space estimate only applies before staging.
+            craft_platform::output_probe::check_output(resolved, estimate.take())?;
+            check_cancelled(cancelled)
+        },
+    );
+    if let Some(payload) = panic {
+        resume_unwind(payload);
+    }
+    write?;
+    let value = value.ok_or_else(|| io::Error::other("output committed without an encoder result"))?;
+    Ok(Committed { value, memory_bytes: None })
 }
 
 enum Storage {
@@ -164,7 +245,7 @@ impl Stage<'_> {
     ///
     /// A file replacement becomes visible at rename. If the following directory flush
     /// fails, `craft_atomic::written_but_not_flushed` identifies that failure.
-    /// A reserved file is populated in place after the last cancellation check.
+    /// A reserved file is populated in place. Cancellation during the copy empties it again.
     pub fn commit(self) -> io::Result<Committed<()>> {
         let mut stage = self;
         stage.publish()?;
@@ -248,18 +329,25 @@ impl<'a> TxnGroup<'a> {
     pub fn begin(outputs: impl IntoIterator<Item = OutputTxn>, cancelled: impl Into<Cancellation<'a>>) -> io::Result<Self> {
         let cancelled = cancelled.into();
         cancelled.check()?;
+        let stages = outputs.into_iter().map(|output| output.begin(cancelled.clone())).collect::<io::Result<Vec<_>>>()?;
+        Self::from_stages(stages)
+    }
+
+    /// Collect stages returned by muxers that owned their output streams.
+    ///
+    /// Open all of the stages before starting the render to preflight the whole group.
+    pub fn from_stages(stages: impl IntoIterator<Item = Stage<'a>>) -> io::Result<Self> {
+        let stages: Vec<_> = stages.into_iter().collect();
         #[cfg(not(target_arch = "wasm32"))]
-        let mut paths = std::collections::HashSet::new();
-        let mut stages = Vec::new();
-        for output in outputs {
-            let stage = output.begin(cancelled.clone())?;
-            #[cfg(not(target_arch = "wasm32"))]
-            if let Storage::File(file) = &stage.storage
-                && !paths.insert(file.destination.target().resolved.clone())
-            {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate export destination"));
+        {
+            let mut paths = std::collections::HashSet::new();
+            for stage in &stages {
+                if let Storage::File(file) = &stage.storage
+                    && !paths.insert(&file.destination.target().resolved)
+                {
+                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate export destination"));
+                }
             }
-            stages.push(stage);
         }
         Ok(Self { stages })
     }
@@ -273,6 +361,9 @@ impl<'a> TxnGroup<'a> {
 
     /// Publish each stage, returning results in the same order.
     pub fn commit(mut self) -> io::Result<Vec<Committed<()>>> {
+        for stage in &self.stages {
+            stage.cancelled.check()?;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let mut backups = self.stages.iter().map(Backup::prepare).collect::<io::Result<Vec<_>>>()?;
         for (_index, stage) in self.stages.iter_mut().enumerate() {
@@ -346,7 +437,8 @@ impl FileStage {
                 cancelled.check()?;
                 let copied = io::copy(&mut source, file)
                     .and_then(|_| craft_atomic::sync_file(file))
-                    .and_then(|()| verify_reservation(&target.requested, file));
+                    .and_then(|()| verify_reservation(&target.requested, file))
+                    .and_then(|()| cancelled.check());
                 if let Err(error) = copied {
                     if let Err(rollback) = clear_reservation(file) {
                         return Err(io::Error::new(error.kind(), format!("{error}; could not empty reserved output: {rollback}")));

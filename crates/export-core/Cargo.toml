@@ -16,7 +16,7 @@ web-time = "1.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-atomic = { workspace = true }
-craft-platform = { workspace = true }
+craft-platform = { path = "../platform", default-features = false }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }

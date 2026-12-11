@@ -1,6 +1,6 @@
 //! The AppKit calls that need `unsafe`, behind a safe API: observing when a menu starts and stops tracking, the
 //! Save panel calls in `save_panel`, the Core Graphics display calls in `display`, and the local event monitor for pen
-//! tablet fields in `tablet`. macOS only; the crate is empty elsewhere.
+//! tablet fields in `tablet`. The `raw` module wraps native thread QoS and power-source queries. macOS only.
 //!
 //! This is one of the crates that may allow `unsafe`; the design-lint rule `contract/unsafe-allow` names it. Every
 //! block says why it is sound.
