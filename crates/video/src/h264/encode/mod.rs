@@ -66,7 +66,7 @@ pub enum Error {
     InvalidConfig(String),
     #[error("input frame planes too small for the configured size")]
     BadFrame,
-    #[error("presentation times must increase by a constant interval when B-frames are enabled")]
+    #[error("B-frames require a constant positive presentation interval and a representable first decode timestamp")]
     BadTimestamp,
     #[error("a 16-bit input frame needs an encoder configured with bit_depth above 8")]
     DeepInput,
@@ -477,8 +477,6 @@ struct Core<P> {
     coded_count: u64,
     display_pts: VecDeque<i64>,
     dts_offset: Option<i64>,
-    /// First two presentation times (to derive the frame interval).
-    all_pts: Vec<i64>,
     last_pts: Option<i64>,
     pts_step: Option<i64>,
     held: Vec<Packet>,
@@ -718,7 +716,6 @@ impl<P: Pixel> Core<P> {
             coded_count: 0,
             display_pts: VecDeque::new(),
             dts_offset: None,
-            all_pts: Vec::new(),
             last_pts: None,
             pts_step: None,
             held: Vec::new(),
@@ -807,9 +804,6 @@ impl<P: Pixel> Core<P> {
         let display = self.display_count;
         self.display_count += 1;
         self.display_pts.push_back(pts);
-        if self.all_pts.len() < 2 {
-            self.all_pts.push(pts);
-        }
         let input = Input { frame: src, pts, display, cplx, aq };
         let since = display - self.last_idr;
         let fps = self.cfg.fps_num as f64 / self.cfg.fps_den as f64;
@@ -845,8 +839,16 @@ impl<P: Pixel> Core<P> {
         }
         if let Some(last) = self.last_pts {
             let step = pts.checked_sub(last).filter(|&d| d > 0).ok_or(Error::BadTimestamp)?;
-            if *self.pts_step.get_or_insert(step) != step {
-                return Err(Error::BadTimestamp);
+            if let Some(expected) = self.pts_step {
+                if step != expected {
+                    return Err(Error::BadTimestamp);
+                }
+            } else {
+                // On the second input, last is the first PTS. All later DTS bases are larger.
+                if self.dts_offset.is_none() {
+                    last.checked_sub(step).ok_or(Error::BadTimestamp)?;
+                }
+                self.pts_step = Some(step);
             }
         }
         self.last_pts = Some(pts);
@@ -860,10 +862,8 @@ impl<P: Pixel> Core<P> {
         if self.dts_offset.is_none() {
             if self.cfg.bframes == 0 {
                 self.dts_offset = Some(0);
-            } else if self.all_pts.len() >= 2 {
-                let mut v = self.all_pts.clone();
-                v.sort_unstable();
-                self.dts_offset = Some(v[1] - v[0]);
+            } else if let Some(step) = self.pts_step {
+                self.dts_offset = Some(step);
             } else if flushing {
                 self.dts_offset = Some(0);
             } else {
@@ -1381,7 +1381,7 @@ impl Encoder {
     /// Encode one 8-bit picture (scaled up exactly at higher bit depths). Returns zero or more packets
     /// in decoding order, or [`Error::BadFrame`] if the planes are smaller than the configured size
     /// (same as [`Encoder::try_encode`]), or [`Error::BadTimestamp`] if B-frames are enabled and `pts`
-    /// does not advance by the same positive interval as the previous pictures.
+    /// does not advance by a constant positive interval or the resulting first DTS would underflow.
     pub fn encode(&mut self, frame: &YuvFrame, pts: i64) -> Result<Vec<Packet>, Error> {
         self.try_encode(frame, pts)
     }
@@ -1590,6 +1590,20 @@ mod tests {
         assert!(matches!(enc.encode(&f, 100), Err(Error::BadTimestamp)));
         // A repeated or backwards time is no better.
         assert!(matches!(enc.encode(&f, 1), Err(Error::BadTimestamp)));
+    }
+
+    #[test]
+    fn first_decode_timestamp_underflow_rejects_the_interval_and_allows_retry() {
+        let mut enc = b_frame_encoder();
+        let (y, u, v) = grey(16, 16);
+        let f = YuvFrame { y: &y, u: &u, v: &v, y_stride: 16, uv_stride: 8 };
+        let first_pts = i64::MIN + 1;
+        assert!(enc.encode(&f, first_pts).unwrap().is_empty());
+        assert!(matches!(enc.encode(&f, first_pts + 2), Err(Error::BadTimestamp)));
+
+        let mut packets = enc.encode(&f, first_pts + 1).unwrap();
+        packets.extend(enc.flush());
+        assert_eq!(packets.iter().map(|p| (p.pts, p.dts)).collect::<Vec<_>>(), [(first_pts, i64::MIN), (first_pts + 1, first_pts)]);
     }
 
     #[test]
