@@ -33,9 +33,12 @@ the feature and supports 8- and 10-bit input.
 - **Deblocking**: the normative loop filter (7.14) runs on the reconstruction; the frame level
   (the same for both luma directions and both chroma planes, no deltas, sharpness 0) is searched
   per frame for the lowest luma error.
-- **Tiles**: uniform tile spacing chosen from the picture size alone: one tile while the tile
-  limits (4096 samples wide, 4096x2304 samples of area) allow it, at least four from 1920x1080
-  samples up (2x2 at 1080p, 4K and 8K), more where a picture is too wide or too large. Each tile
+- **Tiles**: uniform tile spacing chosen from the picture size and frame rate: one tile while
+  the tile limits allow it (4096 samples wide, 4096x2304 samples of area, and Annex A's fixed
+  tile rate of 588 251 136 luma samples per second for the largest tile, which first binds above
+  level 5.1), at least four from 1920x1080 samples up, more where a picture is too wide, too
+  large or too fast. At 30 frames per second 1080p, 4K and 8K get 2x2; 8K at 120 frames per
+  second gets 4x2. Each tile
   has its own intra edges, neighbour motion vectors, coefficient and mode contexts and starts
   from the frame's CDFs; the frame keeps tile 0's CDFs (`context_update_tile_id` = 0). Motion
   vectors may point across tile edges into the whole reference, and the loop filter runs over

@@ -129,6 +129,8 @@ pub use craft_esign as esign;
 pub use craft_evm as evm;
 #[cfg(feature = "ews")]
 pub use craft_ews as ews;
+#[cfg(feature = "export-core")]
+pub use craft_export_core as export_core;
 #[cfg(feature = "exr")]
 pub use craft_exr as exr;
 #[cfg(feature = "fcproj-format")]
