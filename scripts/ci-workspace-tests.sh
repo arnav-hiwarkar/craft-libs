@@ -2,7 +2,9 @@
 # The Workspace gate's test steps (.github/workflows/workspace.yml), one per argument:
 #
 #   run      one leg builds and runs every test: each macOS and Windows leg, and the Linux leg when
-#            the selection reaches no replay-audit crate
+#            the selection reaches no replay-audit crate. Fork only: with CRAFT_RUN_PARTITION=K/N
+#            (xc-quick's legs) the all-features tests run nextest's hash partition K of N, and only
+#            leg 1 also runs the examples, the doctests and the default-feature and no-TIFF tests
 #   archive  the Linux build job (gate.yml `archive-command`) builds once and writes one nextest
 #            archive per shard: shards 1 to $plain_legs the same archive of every selected test
 #            outside the replay audit's crates, then one of the audit crates, one of the
@@ -99,7 +101,19 @@ case "${1:-}" in
       # shellcheck disable=SC2016 # $ErrorActionPreference is PowerShell's
       powershell.exe -NoProfile -Command '$ErrorActionPreference = "Stop"; Start-Service Spooler; Add-PrinterDriver -Name "Generic / Text Only"'
     fi
-    cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
+    partition=()
+    if [ -n "${CRAFT_RUN_PARTITION:-}" ]; then
+      if [[ ! "$CRAFT_RUN_PARTITION" =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]]; then
+        echo "CRAFT_RUN_PARTITION: expected K/N, got '$CRAFT_RUN_PARTITION'" >&2
+        exit 2
+      fi
+      partition=(--partition "hash:$CRAFT_RUN_PARTITION")
+    fi
+    cargo nextest run "${all_features[@]}" -E "$filter" --no-tests=warn ${partition[@]+"${partition[@]}"} "${targets[@]}"
+    if [ -n "${CRAFT_RUN_PARTITION:-}" ] && [ "${CRAFT_RUN_PARTITION%%/*}" != 1 ]; then
+      echo "Leg $CRAFT_RUN_PARTITION: the examples, doctests and other feature sets run on leg 1."
+      exit 0
+    fi
     cargo nextest run "${examples[@]}" --all-features --locked --profile ci "${config[@]}" -E "$filter" --no-tests=warn
     doctests
     cargo nextest run "${default_features[@]}" -E "$filter" --no-tests=warn "${targets[@]}"
