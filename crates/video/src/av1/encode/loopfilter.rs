@@ -56,8 +56,7 @@ fn edge(pl: &mut Plane, info: &LfInfo, level: [u32; 4], bd: u32, plane: usize, p
     let y = row * 4;
     let row = row | s;
     let col = col | s;
-    let on_screen = !(x >= info.width || y >= info.height || (pass == 0 && x == 0) || (pass == 1 && y == 0));
-    if !on_screen {
+    if x >= info.width || y >= info.height || (pass == 0 && x == 0) || (pass == 1 && y == 0) {
         return;
     }
     let xp = x >> s;
@@ -172,7 +171,7 @@ fn sample_filter(
     } else {
         false
     };
-    if filter_size == 4 || !flat {
+    if !flat {
         // narrow filter (7.14.6.3)
         let half = 1i32 << (bd - 1);
         let c = |v: i32| v.clamp(-half, half - 1);

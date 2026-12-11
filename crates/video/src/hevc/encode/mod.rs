@@ -80,7 +80,7 @@ pub struct EncoderConfig {
     /// `general_level_idc` (30 × level, e.g. 93 = level 3.1); `None` picks the lowest level that fits.
     pub level_idc: Option<u8>,
     pub rate: RateControl,
-    /// Frames between IDR pictures (1 = all intra, 0 = only the first picture).
+    /// Frames between IDR pictures (1 = all intra, 0 = only the first picture and forced IDRs).
     pub keyint: u32,
     /// BT.709 limited range is signalled in the VUI unless this is set.
     pub full_range: bool,
@@ -125,8 +125,8 @@ pub struct Frame<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Packet {
     pub data: Vec<u8>,
-    /// Presentation timestamp: the `pts` given to [`Encoder::encode_at`], or from [`Encoder::encode`]
-    /// one more than the previous picture's (0 for the first picture).
+    /// Presentation timestamp supplied to [`Encoder::encode_at`] or [`Encoder::encode_at_with_key`].
+    /// [`Encoder::encode`] uses one more than the previous picture's (0 for the first picture).
     pub pts: i64,
     /// Decoding timestamp. Pictures are not reordered, so it is always `pts`.
     pub dts: i64,
@@ -209,19 +209,29 @@ impl RateCtl {
     }
 }
 
+/// The reference picture of the next P picture: the previous picture's reconstruction, and the
+/// padded source it was coded from (kept only while static-block reuse is on).
+struct RefPic {
+    rec: [Vec<u16>; 3],
+    src: Option<[Vec<u16>; 3]>,
+}
+
 /// HEVC encoder. Pictures come out in input order (no reordering: I and P only).
 pub struct Encoder {
     cfg: EncoderConfig,
     seq: SeqParams,
     sets: [Vec<u8>; 3],
-    frames: u64,
     /// POC of the previous picture (relative to the last IDR).
     poc: u32,
     /// `pts` of the previous picture.
     last_pts: Option<i64>,
-    reference: Option<[Vec<u16>; 3]>,
+    reference: Option<RefPic>,
     recon: Option<[Vec<u16>; 3]>,
     rc: Option<RateCtl>,
+    /// See [`Encoder::set_static_skip`].
+    static_skip: bool,
+    /// Luma samples coded by static-block reuse since the encoder was created.
+    static_skipped: u64,
 }
 
 impl Encoder {
@@ -279,7 +289,7 @@ impl Encoder {
         };
         let sets = [params::vps(&seq), params::sps(&seq), params::pps()];
         let rc = kbps.map(|k| RateCtl::new(k, &cfg));
-        Ok(Encoder { cfg, seq, sets, frames: 0, poc: 0, last_pts: None, reference: None, recon: None, rc })
+        Ok(Encoder { cfg, seq, sets, poc: 0, last_pts: None, reference: None, recon: None, rc, static_skip: true, static_skipped: 0 })
     }
 
     pub fn config(&self) -> &EncoderConfig {
@@ -312,6 +322,21 @@ impl Encoder {
     #[doc(hidden)]
     pub fn last_reconstruction(&self) -> Option<&[Vec<u16>; 3]> {
         self.recon.as_ref()
+    }
+
+    /// In P pictures, code a block whose source samples equal the previous picture's as a
+    /// zero-motion skip (a copy of the previous reconstruction), without searching other modes.
+    /// On by default; off, every block goes through the full mode search. Turning it off applies
+    /// from the next picture; after turning it on, reuse starts one picture later (the previous
+    /// source is kept only while it is on).
+    pub fn set_static_skip(&mut self, on: bool) {
+        self.static_skip = on;
+    }
+
+    /// Luma samples coded as unchanged blocks by [`Encoder::set_static_skip`] since the encoder
+    /// was created (for tests and benchmark reports).
+    pub fn static_skipped_samples(&self) -> u64 {
+        self.static_skipped
     }
 
     /// Copy the input into coded-size planes, replicating the right / bottom edges.
@@ -355,13 +380,22 @@ impl Encoder {
     /// must be greater than the previous picture's; an [`Error::InvalidFrame`] for one that is not
     /// leaves the encoder as it was.
     pub fn encode_at(&mut self, frame: &Frame, pts: i64) -> Result<Packet, Error> {
+        self.encode_at_with_key(frame, pts, false)
+    }
+
+    /// Encodes one picture with the same timestamp rules as [`Encoder::encode_at`].
+    /// When `force_key` is true, this picture is an IDR and restarts the
+    /// [`EncoderConfig::keyint`] cadence.
+    pub fn encode_at_with_key(&mut self, frame: &Frame, pts: i64, force_key: bool) -> Result<Packet, Error> {
         if let Some(last) = self.last_pts.filter(|&last| pts <= last) {
             return Err(Error::InvalidFrame(format!("pts {pts} is not after the previous picture's pts {last}")));
         }
         let src = self.pad_input(frame)?;
-        let keyint = self.cfg.keyint as u64;
-        let idr = self.reference.is_none() || (keyint > 0 && self.frames.is_multiple_of(keyint));
-        self.poc = if idr { 0 } else { self.poc + 1 };
+        let keyint = self.cfg.keyint;
+        // Only the low POC bits go into the slice header. The counter can wrap in an open-ended GOP.
+        let next_poc = self.poc.wrapping_add(1);
+        let idr = force_key || self.reference.is_none() || (keyint > 0 && next_poc == keyint);
+        self.poc = if idr { 0 } else { next_poc };
         let qp = match (&self.rc, self.cfg.rate) {
             (Some(rc), _) => rc.qp(idr),
             (None, RateControl::ConstantQp(q)) => q as i32,
@@ -370,9 +404,13 @@ impl Encoder {
         let (w, h) = (self.seq.coded_width as usize, self.seq.coded_height as usize);
         let bd = self.seq.bit_depth;
         let kind = if idr { SliceKind::I } else { SliceKind::P };
-        let me = if idr { None } else { self.reference.as_ref().map(|r| me::MeRef::new(&r[0], w, h, bd)) };
-        let refp = if idr { None } else { self.reference.as_ref() };
-        let mut fc = FrameCoder::new(frame::FrameConfig { bit_depth: bd, width: w, height: h, kind, slice_qp: qp }, &src, refp, me.as_ref());
+        let reference = if idr { None } else { self.reference.as_ref() };
+        let me = reference.map(|r| me::MeRef::new(&r.rec[0], w, h, bd));
+        let refp = reference.map(|r| &r.rec);
+        // The reference is always the reconstruction of `r.src`, so a block whose source is unchanged
+        // is the block the reference already holds.
+        let ref_src = reference.filter(|_| self.static_skip).and_then(|r| r.src.as_ref());
+        let mut fc = FrameCoder::new(frame::FrameConfig { bit_depth: bd, width: w, height: h, kind, slice_qp: qp }, &src, refp, ref_src, me.as_ref());
 
         // slice_segment_header() (7.3.6.1)
         let mut bw = BitWriter::new();
@@ -395,7 +433,7 @@ impl Encoder {
 
         let ctx = cabac::init_contexts(qp, if idr { 0 } else { 1 });
         let mut enc = cabac::CabacEncoder::new(bw, ctx);
-        fc.encode(&mut enc);
+        let static_skipped = fc.encode(&mut enc);
         fc.deblock();
         let rbsp = enc.finish().finish();
         let nal = nal_unit(if idr { NAL_IDR_N_LP } else { NAL_TRAIL_R }, &rbsp);
@@ -413,8 +451,8 @@ impl Encoder {
             (0..h).flat_map(|y| p[y * stride..y * stride + w].iter().copied()).collect()
         };
         self.recon = Some([crop(&rec[0], w, ow, oh), crop(&rec[1], w / 2, ow / 2, oh / 2), crop(&rec[2], w / 2, ow / 2, oh / 2)]);
-        self.reference = Some(rec);
-        self.frames += 1;
+        self.reference = Some(RefPic { rec, src: self.static_skip.then_some(src) });
+        self.static_skipped += static_skipped;
         self.last_pts = Some(pts);
         Ok(Packet { data, pts, dts: pts, keyframe: idr })
     }

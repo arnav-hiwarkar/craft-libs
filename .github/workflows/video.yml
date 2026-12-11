@@ -18,7 +18,7 @@ env:
 
 concurrency:
   group: shared-video-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/xc/base' }}  # Fork only: xc/base runs finish (one waits, newer replace it).
 
 jobs:
   lint:
