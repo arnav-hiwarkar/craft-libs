@@ -5,6 +5,7 @@ use std::fmt;
 
 /// A half-open range `start..end` of frame indices on the source timeline.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
 pub struct Span {
     /// First frame in the span.
     pub start: u64,
@@ -36,7 +37,19 @@ impl Span {
 
 /// App-supplied identity of one frame's rendered content: equal keys promise equal pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct FrameKey(pub [u8; 32]);
+pub struct FrameKey([u8; 32]);
+
+impl FrameKey {
+    /// A key from the app's 32-byte content digest.
+    pub const fn new(digest: [u8; 32]) -> Self {
+        Self(digest)
+    }
+
+    /// The digest bytes.
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
 
 /// Why the exporter refused a frame. The source stops rendering at the first refusal.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

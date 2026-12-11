@@ -24,10 +24,13 @@ impl FrameRate {
         if num == 0 || den == 0 { None } else { Some(Self { num, den }) }
     }
 
-    /// Frames from a grid origin to its `k`th boundary: `floor(k * CHUNK_SECONDS * fps)`.
-    fn boundary(self, k: u64) -> u64 {
-        let frames = u128::from(k) * u128::from(CHUNK_SECONDS) * u128::from(self.num) / u128::from(self.den);
-        u64::try_from(frames).unwrap_or(u64::MAX)
+    /// The first grid boundary after `offset` frames from a grid origin. Boundary `k` lies at
+    /// `floor(k * CHUNK_SECONDS * fps)`; below one frame per chunk several share a frame, so
+    /// this jumps straight to the first `k` that passes `offset` instead of walking them.
+    fn next_boundary(self, offset: u64) -> u128 {
+        let per_chunk = u128::from(CHUNK_SECONDS) * u128::from(self.num);
+        let k = ((u128::from(offset) + 1) * u128::from(self.den)).div_ceil(per_chunk);
+        k * per_chunk / u128::from(self.den)
     }
 }
 
@@ -101,20 +104,13 @@ pub fn plan_chunks<S: ExportSource + ?Sized>(source: &S, rate: FrameRate, range:
         if segment_end <= range.start {
             continue;
         }
-        let mut start = origin;
-        let mut k = 1;
+        let mut start = range.start.max(origin);
         while start < segment_end {
-            // A boundary that does not advance (below one frame per chunk) is skipped.
-            let end = origin.saturating_add(rate.boundary(k)).min(segment_end);
-            k += 1;
-            if end <= start {
-                continue;
-            }
-            let frames = Span::new(start.max(range.start), end);
-            if !frames.is_empty() {
-                let keyed = (frames.start..frames.end).all(|index| source.frame_key(index).is_some());
-                chunks.push(Chunk { frames, keyed });
-            }
+            let next = u128::from(origin) + rate.next_boundary(start - origin);
+            let end = u64::try_from(next).map_or(segment_end, |next| next.min(segment_end));
+            let frames = Span::new(start, end);
+            let keyed = (frames.start..frames.end).all(|index| source.frame_key(index).is_some());
+            chunks.push(Chunk { frames, keyed });
             start = end;
         }
     }
@@ -140,7 +136,7 @@ mod tests {
         }
 
         fn frame_key(&self, index: u64) -> Option<FrameKey> {
-            (!self.unknown.contains(index)).then_some(FrameKey([0; 32]))
+            (!self.unknown.contains(index)).then_some(FrameKey::new([0; 32]))
         }
 
         fn render_spans(&mut self, _: &[Span], _: &mut dyn FrameSink<()>) -> Result<(), SinkError> {
@@ -211,6 +207,13 @@ mod tests {
         let range = Span::new(0, 5);
         assert_tiles(&plan_chunks(&timeline(&[]), quarter, range)?, range);
         assert_eq!(plan_chunks(&timeline(&[]), quarter, Span::new(5, 5)), Err(PlanError::EmptyRange(Span::new(5, 5))));
+
+        // Far trims cost one step per chunk, not per grid boundary before them.
+        let slowest = FrameRate::new(1, u32::MAX).ok_or(PlanError::EmptyRange(Span::new(0, 0)))?;
+        let one = Span::new(0, 1);
+        assert_tiles(&plan_chunks(&timeline(&[]), slowest, one)?, one);
+        let far = Span::new(u64::MAX - 3, u64::MAX);
+        assert_tiles(&plan_chunks(&timeline(&[]), quarter, far)?, far);
         Ok(())
     }
 }
