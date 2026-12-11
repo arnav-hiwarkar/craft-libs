@@ -2035,6 +2035,7 @@ name = "craft-appkit"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -2710,6 +2711,18 @@ version = "0.1.0"
 dependencies = [
  "craft-xml",
  "proptest",
+]
+
+[[package]]
+name = "craft-export-core"
+version = "0.1.0"
+dependencies = [
+ "craft-atomic",
+ "craft-platform",
+ "craft-testkit",
+ "serde",
+ "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -3936,12 +3949,14 @@ dependencies = [
  "js-sys",
  "log",
  "notify",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
