@@ -29,7 +29,8 @@ struct State<F> {
     cancelled: bool,
 }
 
-/// A bounded, cancellable queue of rendered frames between one renderer and one encoder.
+/// A bounded, cancellable queue of rendered frames between one renderer and one encoder,
+/// for one export job: once [`render_plan`] finishes or cancels it, it admits no more frames.
 pub struct FrameQueue<F> {
     capacity: usize,
     state: Mutex<State<F>>,
@@ -53,10 +54,14 @@ impl<F> FrameQueue<F> {
 
     /// Stops admissions, drops queued frames and wakes both sides. Either side may call it.
     pub fn cancel(&self) {
-        let mut state = self.lock();
-        state.cancelled = true;
-        state.frames.clear();
+        let dropped = {
+            let mut state = self.lock();
+            state.cancelled = true;
+            std::mem::take(&mut state.frames)
+        };
         self.changed.notify_all();
+        // Frames may own app resources whose cleanup touches this queue: drop them unlocked.
+        drop(dropped);
     }
 
     /// Whether [`cancel`](Self::cancel) was called.
@@ -85,10 +90,10 @@ impl<F> FrameQueue<F> {
 
     fn push(&self, index: u64, frame: F) -> Result<(), SinkError> {
         let mut state = self.lock();
-        while !state.cancelled && state.frames.len() >= self.capacity {
+        while !state.cancelled && !state.done && state.frames.len() >= self.capacity {
             state = self.wait(state);
         }
-        if state.cancelled {
+        if state.cancelled || state.done {
             return Err(SinkError::Cancelled);
         }
         state.frames.push_back((index, frame));
@@ -135,6 +140,7 @@ impl<F> FrameSink<F> for PlanSink<'_, F> {
 
 /// Has `source` render the plan's spans into `queue`, then marks the queue finished.
 /// A render error, a refused frame or a short render cancels the queue so the encoder stops.
+/// A queue serves one job: a second render into it is refused as [`SinkError::Cancelled`].
 pub fn render_plan<S: ExportSource + ?Sized>(source: &mut S, plan: &Plan, queue: &FrameQueue<S::Frame>) -> Result<(), S::Error> {
     let spans = plan.spans();
     let mut sink = PlanSink { queue, spans: &spans, next: spans.first().map(|span| span.start), span: 0 };
@@ -214,16 +220,18 @@ mod tests {
         let result = thread::scope(|scope| {
             let render = scope.spawn(|| render_plan(&mut app, &plan, &queue));
             while let Some((index, frame)) = queue.pop() {
-                assert_eq!(index, frame);
-                received.push(index);
-                // Admitted frames are at most the ones taken plus the budget.
-                assert!(rendered.load(Ordering::SeqCst) <= received.len() as u64 + 3, "the renderer ran past the budget");
+                received.push((index, frame, rendered.load(Ordering::SeqCst)));
             }
             render.join()
         });
         assert_eq!(result.map_err(|_| "render thread panicked")?, Ok(()));
         assert_eq!(app.asked, vec![range]);
-        assert_eq!(received, (range.start..range.end).collect::<Vec<_>>());
+        let indices: Vec<u64> = received.iter().map(|&(index, _, _)| index).collect();
+        assert_eq!(indices, (range.start..range.end).collect::<Vec<_>>());
+        assert!(received.iter().all(|&(index, frame, _)| index == frame));
+        // Frames admitted by each pop are at most the ones taken so far plus the budget.
+        let taken = 1..;
+        assert!(received.iter().zip(taken).all(|(&(_, _, admitted), taken)| admitted <= taken + 3), "ran past the budget");
         Ok(())
     }
 
@@ -258,6 +266,10 @@ mod tests {
         let queue = bounded(64);
         assert_eq!(render_plan(&mut short, &plan, &queue), Err(SinkError::Missing { next: 15 }));
         assert_eq!(queue.pop(), None);
+
+        let queue = bounded(64);
+        assert_eq!(render_plan(&mut FakeApp::default(), &plan, &queue), Ok(()));
+        assert_eq!(render_plan(&mut FakeApp::default(), &plan, &queue), Err(SinkError::Cancelled), "one job per queue");
         Ok(())
     }
 }
