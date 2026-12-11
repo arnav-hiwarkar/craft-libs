@@ -1,0 +1,32 @@
+name: AV1 tile benchmark
+
+on:
+  pull_request:
+    branches: [xc/base]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - 'crates/video/src/av1/encode/**'
+      - '.github/bench/**'
+      - '.github/workflows/bench.yml'
+      - '.github/workflows/xc-av1-tiles-bench.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: >-
+      github.repository == 'arnav-hiwarkar/craft-libs' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'xc/P2-CL-AV1-TILES-bench' &&
+      contains(github.event.pull_request.labels.*.name, 'av1-tile-bench') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'av1-tile-bench')
+    uses: ./.github/workflows/bench.yml
+    with:
+      # The P1-CL-BENCH head merged at e3482acf1: the bench example without the tiles change.
+      # Its crates/video/src differs from this PR head only by the tiles change (#17) and README.
+      base-sha: 031860df142ed69501c8977e91446b3f8a1645f3
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      codec: av1
+      fixture: footage
+      threads: '[4]'
