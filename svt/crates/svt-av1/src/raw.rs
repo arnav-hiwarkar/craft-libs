@@ -82,7 +82,7 @@ impl Handle {
             return Err(SvtError::Busy);
         }
         // A failed init can still hold allocations only `svt_av1_enc_deinit` frees, so Drop
-        // deinitialises (and frees the slot) once init has been attempted.
+        // deinitialises (and frees the slot once the handle is destroyed) once init has been attempted.
         *live = true;
         self.initialised = true;
         // SAFETY: the handle is configured and has not been initialised yet, and no other encoder is
@@ -203,10 +203,12 @@ impl Drop for Handle {
         if self.initialised {
             // SAFETY: the encoder was initialised and is deinitialised once, here.
             unsafe { sys::svt_av1_enc_deinit(self.component.as_ptr()) };
-            // Deinit has stopped this encoder's workers, so the next one may initialise.
-            *LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
         }
         // SAFETY: the handle came from init_handle and is destroyed once, here; nothing uses it after.
         unsafe { sys::svt_av1_enc_deinit_handle(self.component.as_ptr()) };
+        if self.initialised {
+            // Destroying the handle joins this encoder's workers, so only now may the next one initialise.
+            *LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
+        }
     }
 }
