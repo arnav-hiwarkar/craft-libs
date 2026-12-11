@@ -1763,6 +1763,7 @@ dependencies = [
  "craft-ecproj-format",
  "craft-elf",
  "craft-embroidery",
+ "craft-encode",
  "craft-eps",
  "craft-epub",
  "craft-esign",
@@ -2648,6 +2649,17 @@ name = "craft-embroidery"
 version = "0.1.0"
 dependencies = [
  "kurbo",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-encode"
+version = "0.1.0"
+dependencies = [
+ "craft-audio",
+ "craft-encode",
+ "craft-media",
+ "craft-video",
  "thiserror 2.0.21",
 ]
 

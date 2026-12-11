@@ -251,6 +251,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-encode = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -487,6 +488,13 @@ elf = ["dep:craft-elf"]
 elf-serde = ["elf", "craft-elf/serde"]
 
 embroidery = ["dep:craft-embroidery"]
+
+encode = ["dep:craft-encode"]
+encode-aac = ["encode", "craft-encode/aac"]
+encode-av1 = ["encode", "craft-encode/av1"]
+encode-h264 = ["encode", "craft-encode/h264"]
+encode-hevc = ["encode", "craft-encode/hevc"]
+encode-vp9 = ["encode", "craft-encode/vp9"]
 
 eps = ["dep:craft-eps"]
 eps-paths = ["eps", "craft-eps/paths"]
