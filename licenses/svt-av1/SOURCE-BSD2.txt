@@ -1,0 +1,56 @@
+Copyright notices of the vendor/svt-av1 files outside third_party/ whose headers state the
+BSD 2-Clause License and the Alliance for Open Media Patent License 1.0 (licenses/aom/PATENTS.txt),
+collected from those headers (e.g. Source/Lib/Codec/svt_log.c: Copyright(c) 2019 Intel Corporation).
+
+Copyright (c) 2001-2016, Alliance for Open Media. All rights reserved
+Copyright (c) 2016, Alliance for Open Media. All rights reserved
+Copyright (c) 2017, Alliance for Open Media. All rights reserved
+Copyright (c) 2018, Alliance for Open Media. All rights reserved
+Copyright (c) 2019, Alliance for Open Media. All rights reserved
+Copyright (c) 2020, Alliance for Open Media. All rights reserved
+Copyright (c) 2021, Alliance for Open Media. All rights reserved
+Copyright (c) 2022, Alliance for Open Media. All rights reserved
+Copyright (c) 2023 The WebM project authors. All rights reserved
+Copyright (c) 2023, Alliance for Open Media. All rights reserved
+Copyright (c) 2024, Alliance for Open Media. All rights reserved
+Copyright (c) 2024, Intel Corporation
+Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved
+Copyright (c) 2025, Alliance for Open Media. All rights reserved
+Copyright (c) 2026, Alliance for Open Media. All rights reserved
+Copyright(c) 2018 Intel Corporation
+Copyright(c) 2019 Intel Corporation
+Copyright(c) 2019 Netflix, Inc
+Copyright(c) 2020 Intel Corporation
+Copyright(c) 2021 Intel Corporation
+Copyright(c) 2022 Intel Corporation
+Copyright(c) 2024 Intel Corporation
+Copyright(c) 2024 Meta Platforms, Inc. and affiliates
+Copyright(c) 2024-2025 Psychovisual Experts Group
+Copyright(c) 2025 Meta Platforms, Inc. and affiliates
+Copyright(c) 2026 Meta Platforms, Inc. and affiliates
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in
+   the documentation and/or other materials provided with the
+   distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
