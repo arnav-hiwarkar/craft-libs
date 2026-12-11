@@ -115,7 +115,8 @@ fn odd_size_with_padded_rows_decodes_back() {
 
 #[test]
 fn wide_chroma_with_odd_rows_and_padded_rows_decodes_back() {
-    // 32-wide chroma with 33 rows: the row-pair copy kernels step one stride past the last row.
+    // 64-wide luma and 32-wide chroma with 33 rows: the stride-advance copy kernels step one stride
+    // past the last row.
     round_trip(&fast(64, 66, BitDepth::Eight), 7);
 }
 

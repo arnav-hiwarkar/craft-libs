@@ -273,13 +273,17 @@ impl Encoder {
         let full: [usize; 3] = std::array::from_fn(|i| frame.strides[i] as usize * rows[i] as usize);
         match (frame.planes, self.config.bit_depth) {
             (Planes::Eight(p), BitDepth::Eight) => {
-                self.check_planes([p[0].len(), p[1].len(), p[2].len()], frame.strides)?;
+                let lens = [p[0].len(), p[1].len(), p[2].len()];
+                self.check_planes(lens, frame.strides)?;
+                check_total(lens, full, 1)?;
                 let owned: [Option<Vec<u8>>; 3] = std::array::from_fn(|i| padded(p[i], full[i]));
                 let planes: [&[u8]; 3] = std::array::from_fn(|i| owned[i].as_deref().unwrap_or(p[i]));
                 self.handle.send(planes, frame.strides, frame.pts, force_key)
             }
             (Planes::Ten(p), BitDepth::Ten) => {
-                self.check_planes([p[0].len(), p[1].len(), p[2].len()], frame.strides)?;
+                let lens = [p[0].len(), p[1].len(), p[2].len()];
+                self.check_planes(lens, frame.strides)?;
+                check_total(lens, full, 2)?;
                 // Padded as `u16`, so the copy keeps the alignment the encoder's `uint16_t` reads need.
                 let owned: [Option<Vec<u16>>; 3] = std::array::from_fn(|i| padded(p[i], full[i]));
                 let planes: [&[u8]; 3] = std::array::from_fn(|i| bytes_of(owned[i].as_deref().unwrap_or(p[i])));
@@ -337,6 +341,16 @@ impl Encoder {
                 return Ok(Some(Packet { data: raw.data, pts: raw.pts, key: raw.key }));
             }
         }
+    }
+}
+
+/// Refuses a picture whose planes, once padded to `full` samples, exceed the 4 GiB the library's
+/// buffer header can describe, before any padding is allocated.
+fn check_total(lens: [usize; 3], full: [usize; 3], sample: usize) -> Result<(), SvtError> {
+    let samples = lens.iter().zip(full).try_fold(0usize, |sum, (&len, f)| sum.checked_add(len.max(f)));
+    match samples.and_then(|n| n.checked_mul(sample)) {
+        Some(bytes) if u32::try_from(bytes).is_ok() => Ok(()),
+        _ => Err(SvtError::InvalidFrame("picture larger than 4 GiB".into())),
     }
 }
 
