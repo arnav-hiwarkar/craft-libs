@@ -2,7 +2,6 @@ Copyright notices of the vendor/svt-av1 files outside third_party/ whose headers
 BSD 2-Clause License and the Alliance for Open Media Patent License 1.0 (licenses/aom/PATENTS.txt),
 collected from those headers (e.g. Source/Lib/Codec/svt_log.c: Copyright(c) 2019 Intel Corporation).
 
-Copyright (c) 2001-2016, Alliance for Open Media. All rights reserved
 Copyright (c) 2016, Alliance for Open Media. All rights reserved
 Copyright (c) 2017, Alliance for Open Media. All rights reserved
 Copyright (c) 2018, Alliance for Open Media. All rights reserved
