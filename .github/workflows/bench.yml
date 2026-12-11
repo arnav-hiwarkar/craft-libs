@@ -1,0 +1,167 @@
+name: Codec benchmark
+
+on:
+  pull_request:
+    branches: [xc/base]
+    paths:
+      - '.github/workflows/bench.yml'
+      - '.github/bench/**'
+      - 'crates/video/examples/*_enc_bench.rs'
+      - 'crates/video/examples/encode_bench/**'
+  workflow_call:
+    inputs:
+      base-sha:
+        description: Fork baseline commit containing the bench examples
+        type: string
+        required: true
+      head-sha:
+        description: Fork candidate commit
+        type: string
+        required: true
+      codec:
+        description: hevc, vp9, or av1
+        type: string
+        required: true
+      fixture:
+        description: footage (REFSET E5) or motion (generated motion graphics)
+        type: string
+        default: footage
+      backend:
+        description: native, or rav1e for AV1
+        type: string
+        default: native
+      cpu-gain:
+        description: Minimum CPU improvement percentage to prove
+        type: string
+        default: ''
+      memory-gain:
+        description: Minimum peak memory improvement percentage to prove
+        type: string
+        default: ''
+      max-vmaf-drop:
+        description: Maximum permitted VMAF point decline
+        type: number
+        default: 0
+
+concurrency:
+  group: codec-bench-${{ github.repository }}-${{ github.ref }}-${{ inputs.codec }}-${{ inputs.backend }}-${{ inputs.fixture }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  control:
+    if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec == '' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { codec: vp9, runner: ubuntu-24.04, adapter: footage-native-2, video: output.ivf }
+          - { codec: av1, runner: ubuntu-24.04, adapter: motion-native-10, video: output.ivf }
+          - { codec: hevc, runner: macos-15, adapter: motion-native-2, video: output.hevc }
+          - { codec: av1, runner: macos-15, adapter: footage-rav1e-10, video: output.ivf }
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@46f068fbcbfe73bb6af19c33c3211d0247674a4c
+    with:
+      base-sha: ${{ github.event.pull_request.head.sha }}
+      head-sha: ${{ github.event.pull_request.head.sha }}
+      adapter: .github/bench/${{ matrix.adapter }}.sh
+      runner: ${{ matrix.runner }}
+      tier: 1
+      case: E5
+      edit: e0
+      format: ${{ matrix.codec }}
+      quality: vmaf
+      video-file: ${{ matrix.video }}
+      artifact-name: control-${{ matrix.codec }}-${{ matrix.adapter }}-${{ matrix.runner }}
+
+  seeded-cpu:
+    if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec == '' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      BENCH_CASE: E5
+      BENCH_EDIT: e0
+      BENCH_FORMAT: vp9
+      BENCH_TIER: '1'
+      BENCH_QUALITY: bytes
+      BASE_SHA: ${{ github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the pinned gate
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: arnav-hiwarkar/craft-common-actions
+          ref: 46f068fbcbfe73bb6af19c33c3211d0247674a4c
+          path: bench-tools
+          persist-credentials: false
+      - name: Check out the encoder
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: codec
+          persist-credentials: false
+      - name: Install the REFSET fixture generator's FFmpeg dependency
+        run: bash bench-tools/tools/bench/setup-oracle.sh
+      - name: Require rejection of the seeded VP9 CPU regression
+        shell: bash
+        run: |
+          export BENCH_TOOLS="$GITHUB_WORKSPACE/bench-tools"
+          export BASE_DIR="$GITHUB_WORKSPACE/codec"
+          export HEAD_DIR="$RUNNER_TEMP/seeded-checkout"
+          export BENCH_SHARED="$RUNNER_TEMP/shared"
+          export BENCH_ADAPTER="$BASE_DIR/.github/bench/footage-native-2-seed.sh"
+          export BENCH_BUILD_DIR="$RUNNER_TEMP/base-build"
+          mkdir "$HEAD_DIR" "$BENCH_SHARED" "$BENCH_BUILD_DIR"
+          ln -s "$BENCH_BUILD_DIR" "$RUNNER_TEMP/head-build"
+          cd "$BASE_DIR"
+          bash "$BENCH_ADAPTER" prepare
+          bash "$BENCH_ADAPTER" build
+          status=0
+          bash "$BENCH_TOOLS/tools/bench/run-gate.sh" || status=$?
+          test "$status" = 3
+          python3 - "$RUNNER_TEMP/bench-evidence/summary.json" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          result = json.loads(Path(sys.argv[1]).read_text())
+          assert result["verdict"] == "fail", result
+          assert result["metrics"]["cpu_s"]["status"] == "regression", result
+          assert result["quality"]["status"] == "pass", result
+          PY
+      - name: Upload observations and verdict
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: codec-bench-seed-${{ matrix.runner }}
+          path: ${{ runner.temp }}/bench-evidence
+          if-no-files-found: ignore
+
+  compare:
+    if: github.repository == 'arnav-hiwarkar/craft-libs' && inputs.codec != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+        threads: [2, 10]
+    uses: arnav-hiwarkar/craft-common-actions/.github/workflows/bench-gate.yml@46f068fbcbfe73bb6af19c33c3211d0247674a4c
+    with:
+      base-sha: ${{ inputs.base-sha }}
+      head-sha: ${{ inputs.head-sha }}
+      adapter: .github/bench/${{ inputs.fixture }}-${{ inputs.backend }}-${{ matrix.threads }}.sh
+      runner: ${{ matrix.runner }}
+      tier: 1
+      case: E5
+      edit: e0
+      format: ${{ inputs.codec }}
+      quality: vmaf
+      video-file: ${{ inputs.codec == 'hevc' && 'output.hevc' || 'output.ivf' }}
+      cpu-gain: ${{ inputs.cpu-gain }}
+      memory-gain: ${{ matrix.runner == 'macos-15' && inputs.memory-gain || '' }}
+      max-vmaf-drop: ${{ inputs.max-vmaf-drop }}
+      artifact-name: codec-${{ inputs.codec }}-${{ inputs.fixture }}-${{ inputs.backend }}-${{ matrix.runner }}-${{ matrix.threads }}
