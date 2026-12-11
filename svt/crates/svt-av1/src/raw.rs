@@ -8,7 +8,7 @@
 
 use std::ffi::CString;
 use std::ptr::{self, NonNull};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use craft_svt_av1_sys as sys;
 
@@ -19,6 +19,8 @@ pub(crate) struct Handle {
     component: NonNull<sys::EbComponentType>,
     config: Box<sys::EbSvtAv1EncConfiguration>,
     initialised: bool,
+    /// Declared last, so it is released only after `Drop for Handle` has destroyed the encoder.
+    _slot: Slot,
 }
 
 // SAFETY: an SVT-AV1 encoder handle is not tied to the thread that created it; the library guards
@@ -34,26 +36,66 @@ pub(crate) struct RawPacket {
     pub eos: bool,
 }
 
-/// Whether an initialised encoder exists in this process. SVT-AV1's init rewrites process-wide
-/// CPU dispatch tables without atomics while any running encoder's workers read them, so a second
-/// encoder may not initialise until the first is deinitialised (upstream issue, recorded as a bug).
+/// Whether an encoder handle exists in this process, from before its first native call until it
+/// is destroyed. SVT-AV1's init rewrites process-wide CPU dispatch tables without atomics while any
+/// running encoder's workers read them, so encoders may not overlap (upstream issue, B107).
 static LIVE: Mutex<bool> = Mutex::new(false);
+
+/// The process's one encoder slot. Taken before the first native call of a new encoder, and
+/// released when dropped: on any error return, on unwind, or after the encoder is destroyed.
+struct Slot(());
+
+impl Slot {
+    fn take() -> Result<Slot, SvtError> {
+        let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+        if *live {
+            return Err(SvtError::Busy);
+        }
+        *live = true;
+        Ok(Slot(()))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *LIVE.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    }
+}
+
+// ZERO-VALID: every struct in the generated bindings holds only integers, floats, `bool`s, raw
+// pointers, arrays of these, nested such structs and newtype enums over integers
+// (`--newtype-enum`); none holds a reference, `NonNull` or non-nullable function pointer. So
+// all-zero bytes are a valid value of each (0, `false`, null), as for the C callers that memset them.
+
+/// A zeroed configuration, which `svt_av1_enc_init_handle` then fills with the library defaults.
+fn zeroed_config() -> Box<sys::EbSvtAv1EncConfiguration> {
+    // SAFETY: all-zero bytes are a valid `EbSvtAv1EncConfiguration` (ZERO-VALID above).
+    unsafe { Box::<sys::EbSvtAv1EncConfiguration>::new_zeroed().assume_init() }
+}
+
+/// A zeroed buffer header (null buffers, no flags) for the caller to fill in.
+fn zeroed_header() -> sys::EbBufferHeaderType {
+    // SAFETY: all-zero bytes are a valid `EbBufferHeaderType` (ZERO-VALID above).
+    unsafe { std::mem::zeroed() }
+}
 
 fn check(call: &'static str, code: sys::EbErrorType) -> Result<(), SvtError> {
     if code == sys::EbErrorType::EB_ErrorNone { Ok(()) } else { Err(SvtError::Library { call, code: i64::from(code.0) }) }
 }
 
 impl Handle {
-    /// Creates a handle and loads the library defaults into its configuration.
+    /// Takes the process's encoder slot ([`SvtError::Busy`] if another encoder holds it), then
+    /// creates a handle and loads the library defaults into its configuration.
     pub(crate) fn new() -> Result<Handle, SvtError> {
-        let mut config = Box::<sys::EbSvtAv1EncConfiguration>::default();
+        let slot = Slot::take()?;
+        let mut config = zeroed_config();
         let mut component: *mut sys::EbComponentType = ptr::null_mut();
         // SAFETY: both pointers are valid for writes; the library fills `component` and the defaults.
         let code = unsafe { sys::svt_av1_enc_init_handle(&mut component, &mut *config) };
         check("svt_av1_enc_init_handle", code)?;
         let component = NonNull::new(component)
             .ok_or(SvtError::Library { call: "svt_av1_enc_init_handle", code: i64::from(sys::EbErrorType::EB_ErrorInsufficientResources.0) })?;
-        Ok(Handle { component, config, initialised: false })
+        Ok(Handle { component, config, initialised: false, _slot: slot })
     }
 
     /// Sets one option by the library's own name (`preset`, `crf`, `keyint`, ...), so the library
@@ -77,16 +119,11 @@ impl Handle {
         // SAFETY: the handle came from init_handle and the configuration is live; the library copies it.
         let code = unsafe { sys::svt_av1_enc_set_parameter(self.component.as_ptr(), &mut *self.config) };
         check("svt_av1_enc_set_parameter", code)?;
-        let mut live = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if *live {
-            return Err(SvtError::Busy);
-        }
         // A failed init can still hold allocations only `svt_av1_enc_deinit` frees, so Drop
-        // deinitialises (and frees the slot once the handle is destroyed) once init has been attempted.
-        *live = true;
+        // deinitialises once init has been attempted.
         self.initialised = true;
-        // SAFETY: the handle is configured and has not been initialised yet, and no other encoder is
-        // initialised, so no worker reads the dispatch tables this call writes.
+        // SAFETY: the handle is configured and has not been initialised yet, and it holds the
+        // process's encoder slot, so no other encoder's workers read the dispatch tables this writes.
         let code = unsafe { sys::svt_av1_enc_init(self.component.as_ptr()) };
         check("svt_av1_enc_init", code)
     }
@@ -126,7 +163,7 @@ impl Handle {
             n_filled_len: u32::try_from(total).map_err(|_| SvtError::InvalidFrame("picture larger than 4 GiB".into()))?,
             pts,
             pic_type: if key { sys::EbAv1PictureType::EB_AV1_KEY_PICTURE } else { sys::EbAv1PictureType::EB_AV1_INVALID_PICTURE },
-            ..Default::default()
+            ..zeroed_header()
         };
         // SAFETY: the encoder is initialised; `header` and `io` live on this frame for the whole call,
         // the planes are long enough for the configured size and 10-bit planes are 2-byte aligned
@@ -145,7 +182,7 @@ impl Handle {
             size: size_of::<sys::EbBufferHeaderType>() as u32,
             flags: sys::EB_BUFFERFLAG_EOS,
             pic_type: sys::EbAv1PictureType::EB_AV1_INVALID_PICTURE,
-            ..Default::default()
+            ..zeroed_header()
         };
         // SAFETY: the encoder is initialised; an EOS header carries no picture buffer.
         let code = unsafe { sys::svt_av1_enc_send_picture(self.component.as_ptr(), &mut header) };
@@ -206,9 +243,7 @@ impl Drop for Handle {
         }
         // SAFETY: the handle came from init_handle and is destroyed once, here; nothing uses it after.
         unsafe { sys::svt_av1_enc_deinit_handle(self.component.as_ptr()) };
-        if self.initialised {
-            // Destroying the handle joins this encoder's workers, so only now may the next one initialise.
-            *LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
-        }
+        // `_slot` drops after this: destroying the handle joined the workers, so the next encoder
+        // may initialise.
     }
 }

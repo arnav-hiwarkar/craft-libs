@@ -261,11 +261,16 @@ decoder and encoder), `crates/image-codecs` (AVIF) and `vendor/svt-av1`.
 
 | Path | Author | Source | Licence |
 |---|---|---|---|
-| `vendor/svt-av1/` except `third_party/` (unmodified) | Alliance for Open Media, Intel Corporation and the contributors in the file headers | [SVT-AV1 v4.3.1](https://github.com/AOMediaCodec/SVT-AV1/tree/v4.3.1), commit `462771f87694e959cc1d3f9addde23d7015662e3` | BSD-3-Clause-Clear (`LICENSE.md`) + AOM Patent License 1.0 (`PATENTS.md`) |
+| `vendor/svt-av1/` except `third_party/` and the files below (unmodified) | Alliance for Open Media, Intel Corporation and the contributors in the file headers | [SVT-AV1 v4.3.1](https://github.com/AOMediaCodec/SVT-AV1/tree/v4.3.1), commit `462771f87694e959cc1d3f9addde23d7015662e3` | per file header: BSD-3-Clause-Clear (`LICENSE.md`) or, for most of `Source/` (e.g. `Source/Lib/Codec/svt_log.c`), BSD-2-Clause (`LICENSE-BSD2.md`; copyrights in `licenses/svt-av1/SOURCE-BSD2.txt`); both + AOM Patent License 1.0 (`PATENTS.md`) |
+| `vendor/svt-av1/Source/Lib/ASM_AVX2/{itx_hbd.h,itx_lbd.h,itx_avx2.asm,itx16_avx2.asm,mc_avx2.asm,mc16_avx2.asm}`, `Source/Lib/ASM_NEON/{itx_lbd_neon.h,itx.S,dav1d_util.S,dav1d_asm.S}` | VideoLAN and dav1d authors, Two Orioles LLC and the contributors in the headers | as above | BSD-2-Clause (`licenses/svt-av1/DAV1D-BSD2.txt`) |
+| `vendor/svt-av1/Source/Lib/ASM_SSE2/x86inc.asm`, `Source/Lib/ASM_AVX2/dav1d_x86inc.asm` | x264 project | as above | x264 permissive notice (`licenses/svt-av1/X86INC-NOTICE.txt`) |
 | `vendor/svt-av1/third_party/aom/`, `third_party/aom_dsp/` | Alliance for Open Media | as above | BSD-2-Clause (`LICENSE-BSD2.md`) + AOM Patent License 1.0 |
 | `vendor/svt-av1/third_party/fastfeat/` | Edward Rosten | as above | BSD-3-Clause (`third_party/fastfeat/LICENSE`) |
 | `vendor/svt-av1/third_party/safestringlib/` | Intel Corporation | as above | MIT (`third_party/safestringlib/LICENSE`) |
 
 Pruned by `scripts/vendor-svt-av1.sh` (keep list in the script; `ffmpeg_plugin/` is excluded while
 unpacking and never read). `vendor/svt-av1/SOURCE.json` records the per-file SHA-256 and the
-pinned tree hash; `scripts/vendor-svt-av1.sh --check` verifies them.
+pinned tree hash; `scripts/vendor-svt-av1.sh --check` verifies them. Each file's header governs
+its licence; a binary built from `vendor/svt-av1` ships with `licenses/svt-av1/SOURCE-BSD2.txt`,
+`licenses/svt-av1/DAV1D-BSD2.txt`, `licenses/svt-av1/X86INC-NOTICE.txt`, `vendor/svt-av1/LICENSE.md`,
+`vendor/svt-av1/LICENSE-BSD2.md` and `vendor/svt-av1/PATENTS.md`.

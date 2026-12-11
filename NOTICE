@@ -813,4 +813,17 @@ License (vendor/svt-av1/LICENSE.md) and the Alliance for Open Media Patent Licen
 2-Clause License (vendor/svt-av1/LICENSE-BSD2.md), third_party/fastfeat under the BSD 3-Clause
 License of Edward Rosten (vendor/svt-av1/third_party/fastfeat/LICENSE) and third_party/safestringlib
 under the MIT License of Intel Corporation (vendor/svt-av1/third_party/safestringlib/LICENSE).
+Each file's own header states its licence and governs it. Outside third_party/, most files under
+Source/ (Source/Lib/Codec/svt_log.c among them) state the BSD 2-Clause License
+(vendor/svt-av1/LICENSE-BSD2.md) with the AOM Patent License 1.0 rather than BSD 3-Clause Clear;
+their copyright notices (Intel Corporation, the Alliance for Open Media and others) are collected,
+with that licence's terms, in licenses/svt-av1/SOURCE-BSD2.txt.
+Ten assembly and header files derived from dav1d (Source/Lib/ASM_AVX2/itx*, mc*_avx2.asm and
+Source/Lib/ASM_NEON/itx*, dav1d_util.S, dav1d_asm.S) are under the BSD 2-Clause License of
+VideoLAN, the dav1d authors and the contributors they name; their notice is in
+licenses/svt-av1/DAV1D-BSD2.txt. Source/Lib/ASM_SSE2/x86inc.asm and
+Source/Lib/ASM_AVX2/dav1d_x86inc.asm are under the x264 project's permissive notice, in
+licenses/svt-av1/X86INC-NOTICE.txt. A binary built from vendor/svt-av1 ships with licenses/svt-av1/
+(SOURCE-BSD2.txt, DAV1D-BSD2.txt, X86INC-NOTICE.txt), vendor/svt-av1/LICENSE.md,
+vendor/svt-av1/LICENSE-BSD2.md and vendor/svt-av1/PATENTS.md.
 Per-file hashes are in vendor/svt-av1/SOURCE.json; scripts/vendor-svt-av1.sh rebuilds the tree.

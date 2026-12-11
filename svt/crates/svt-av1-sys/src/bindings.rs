@@ -191,15 +191,6 @@ const _: () = {
     ["Offset of field: EbBufferHeaderType::cb_ssim"][::std::mem::offset_of!(EbBufferHeaderType, cb_ssim) - 128usize];
     ["Offset of field: EbBufferHeaderType::metadata"][::std::mem::offset_of!(EbBufferHeaderType, metadata) - 136usize];
 };
-impl Default for EbBufferHeaderType {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct EbComponentType {
@@ -215,15 +206,6 @@ const _: () = {
     ["Offset of field: EbComponentType::p_component_private"][::std::mem::offset_of!(EbComponentType, p_component_private) - 8usize];
     ["Offset of field: EbComponentType::p_application_private"][::std::mem::offset_of!(EbComponentType, p_application_private) - 16usize];
 };
-impl Default for EbComponentType {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 impl EbErrorType {
     pub const EB_ErrorNone: EbErrorType = EbErrorType(0);
     pub const EB_DecUnsupportedBitstream: EbErrorType = EbErrorType(1073745920);
@@ -277,17 +259,8 @@ const _: () = {
     ["Offset of field: EbSvtIOFormat::cr_stride"][::std::mem::offset_of!(EbSvtIOFormat, cr_stride) - 28usize];
     ["Offset of field: EbSvtIOFormat::cb_stride"][::std::mem::offset_of!(EbSvtIOFormat, cb_stride) - 32usize];
 };
-impl Default for EbSvtIOFormat {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct EbOperatingParametersInfo {
     pub decoder_buffer_delay: u32,
     pub encoder_buffer_delay: u32,
@@ -305,7 +278,7 @@ const _: () = {
         [::std::mem::offset_of!(EbOperatingParametersInfo, low_delay_mode_flag) - 8usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct EbAV1OperatingPoint {
     pub op_idc: u32,
     pub seq_level_idx: u32,
@@ -360,15 +333,6 @@ const _: () = {
     ["Offset of field: EbColorConfig::chroma_sample_position"][::std::mem::offset_of!(EbColorConfig, chroma_sample_position) - 24usize];
     ["Offset of field: EbColorConfig::separate_uv_delta_q"][::std::mem::offset_of!(EbColorConfig, separate_uv_delta_q) - 28usize];
 };
-impl Default for EbColorConfig {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 impl PrivDataType {
     pub const PRIVATE_DATA: PrivDataType = PrivDataType(0);
     pub const REF_FRAME_SCALING_EVENT: PrivDataType = PrivDataType(1);
@@ -405,17 +369,8 @@ const _: () = {
     ["Offset of field: EbPrivDataNode::size"][::std::mem::offset_of!(EbPrivDataNode, size) - 16usize];
     ["Offset of field: EbPrivDataNode::next"][::std::mem::offset_of!(EbPrivDataNode, next) - 24usize];
 };
-impl Default for EbPrivDataNode {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct EbRefFrameScale {
     pub scale_mode: u8,
     pub scale_denom: u32,
@@ -448,15 +403,6 @@ const _: () = {
     ["Offset of field: SvtAv1RoiMapEvt::max_seg_id"][::std::mem::offset_of!(SvtAv1RoiMapEvt, max_seg_id) - 32usize];
     ["Offset of field: SvtAv1RoiMapEvt::next"][::std::mem::offset_of!(SvtAv1RoiMapEvt, next) - 40usize];
 };
-impl Default for SvtAv1RoiMapEvt {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct SvtAv1RoiMap {
@@ -476,17 +422,8 @@ const _: () = {
     ["Offset of field: SvtAv1RoiMap::qp_map"][::std::mem::offset_of!(SvtAv1RoiMap, qp_map) - 24usize];
     ["Offset of field: SvtAv1RoiMap::buf"][::std::mem::offset_of!(SvtAv1RoiMap, buf) - 32usize];
 };
-impl Default for SvtAv1RoiMap {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct SvtAv1InputPicDef {
     pub input_luma_width: u16,
     pub input_luma_height: u16,
@@ -503,7 +440,7 @@ const _: () = {
     ["Offset of field: SvtAv1InputPicDef::input_pad_right"][::std::mem::offset_of!(SvtAv1InputPicDef, input_pad_right) - 6usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct SvtAv1RateInfo {
     pub seq_qp: u32,
     pub target_bit_rate: u32,
@@ -516,7 +453,7 @@ const _: () = {
     ["Offset of field: SvtAv1RateInfo::target_bit_rate"][::std::mem::offset_of!(SvtAv1RateInfo, target_bit_rate) - 4usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct SvtAv1RefFrameCmd {
     pub pic_id: u32,
 }
@@ -527,7 +464,7 @@ const _: () = {
     ["Offset of field: SvtAv1RefFrameCmd::pic_id"][::std::mem::offset_of!(SvtAv1RefFrameCmd, pic_id) - 0usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct SvtAv1FrameRateInfo {
     pub frame_rate_numerator: u32,
     pub frame_rate_denominator: u32,
@@ -540,7 +477,7 @@ const _: () = {
     ["Offset of field: SvtAv1FrameRateInfo::frame_rate_denominator"][::std::mem::offset_of!(SvtAv1FrameRateInfo, frame_rate_denominator) - 4usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct SvtAv1PresetInfo {
     pub enc_mode: i8,
 }
@@ -551,7 +488,7 @@ const _: () = {
     ["Offset of field: SvtAv1PresetInfo::enc_mode"][::std::mem::offset_of!(SvtAv1PresetInfo, enc_mode) - 0usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct SvtAv1MgSizeInfo {
     pub hierarchical_levels: u32,
 }
@@ -562,7 +499,7 @@ const _: () = {
     ["Offset of field: SvtAv1MgSizeInfo::hierarchical_levels"][::std::mem::offset_of!(SvtAv1MgSizeInfo, hierarchical_levels) - 0usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct SvtAv1ComputeQualityInfo {
     pub compute_psnr: bool,
     pub compute_ssim: bool,
@@ -575,7 +512,7 @@ const _: () = {
     ["Offset of field: SvtAv1ComputeQualityInfo::compute_ssim"][::std::mem::offset_of!(SvtAv1ComputeQualityInfo, compute_ssim) - 1usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct AomFilmGrain {
     pub apply_grain: i32,
     pub update_parameters: i32,
@@ -640,7 +577,7 @@ const _: () = {
 pub type EbCpuFlags = u64;
 pub type va_list = __builtin_va_list;
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct EbContentLightLevel {
     pub max_cll: u16,
     pub max_fall: u16,
@@ -653,7 +590,7 @@ const _: () = {
     ["Offset of field: EbContentLightLevel::max_fall"][::std::mem::offset_of!(EbContentLightLevel, max_fall) - 2usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct EbSvtAv1ChromaPoints {
     pub x: u16,
     pub y: u16,
@@ -666,7 +603,7 @@ const _: () = {
     ["Offset of field: EbSvtAv1ChromaPoints::y"][::std::mem::offset_of!(EbSvtAv1ChromaPoints, y) - 2usize];
 };
 #[repr(C)]
-#[derive(Debug, Default, Copy, Clone)]
+#[derive(Debug, Copy, Clone)]
 pub struct EbSvtAv1MasteringDisplayInfo {
     pub r: EbSvtAv1ChromaPoints,
     pub g: EbSvtAv1ChromaPoints,
@@ -716,15 +653,6 @@ const _: () = {
     ["Offset of field: SvtAv1FixedBuf::buf"][::std::mem::offset_of!(SvtAv1FixedBuf, buf) - 0usize];
     ["Offset of field: SvtAv1FixedBuf::sz"][::std::mem::offset_of!(SvtAv1FixedBuf, sz) - 8usize];
 };
-impl Default for SvtAv1FixedBuf {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 impl EbSFrameMode {
     pub const SFRAME_STRICT_BASE: EbSFrameMode = EbSFrameMode(1);
     pub const SFRAME_NEAREST_BASE: EbSFrameMode = EbSFrameMode(2);
@@ -772,15 +700,6 @@ const _: () = {
     ["Offset of field: SvtAv1FrameScaleEvts::resize_kf_denoms"][::std::mem::offset_of!(SvtAv1FrameScaleEvts, resize_kf_denoms) - 16usize];
     ["Offset of field: SvtAv1FrameScaleEvts::resize_denoms"][::std::mem::offset_of!(SvtAv1FrameScaleEvts, resize_denoms) - 24usize];
 };
-impl Default for SvtAv1FrameScaleEvts {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct SvtAv1SFramePositions {
@@ -800,15 +719,6 @@ const _: () = {
     ["Offset of field: SvtAv1SFramePositions::sframe_qps"][::std::mem::offset_of!(SvtAv1SFramePositions, sframe_qps) - 24usize];
     ["Offset of field: SvtAv1SFramePositions::sframe_qp_offsets"][::std::mem::offset_of!(SvtAv1SFramePositions, sframe_qp_offsets) - 32usize];
 };
-impl Default for SvtAv1SFramePositions {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct EbSvtAv1EncConfiguration {
@@ -1120,15 +1030,6 @@ const _: () = {
         [::std::mem::offset_of!(EbSvtAv1EncConfiguration, roi_map_block_size) - 557usize];
     ["Offset of field: EbSvtAv1EncConfiguration::padding"][::std::mem::offset_of!(EbSvtAv1EncConfiguration, padding) - 558usize];
 };
-impl Default for EbSvtAv1EncConfiguration {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
 unsafe extern "C" {
     pub fn svt_av1_get_version() -> *const ::std::os::raw::c_char;
 }
@@ -1214,12 +1115,3 @@ const _: () = {
     ["Offset of field: __va_list_tag::overflow_arg_area"][::std::mem::offset_of!(__va_list_tag, overflow_arg_area) - 8usize];
     ["Offset of field: __va_list_tag::reg_save_area"][::std::mem::offset_of!(__va_list_tag, reg_save_area) - 16usize];
 };
-impl Default for __va_list_tag {
-    fn default() -> Self {
-        let mut s = ::std::mem::MaybeUninit::<Self>::uninit();
-        unsafe {
-            ::std::ptr::write_bytes(s.as_mut_ptr(), 0, 1);
-            s.assume_init()
-        }
-    }
-}
