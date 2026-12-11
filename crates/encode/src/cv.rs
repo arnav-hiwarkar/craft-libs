@@ -26,7 +26,7 @@ pub(crate) fn register(registry: &mut Registry) {
         3,
     )));
     #[cfg(feature = "hevc")]
-    registry.register(Arc::new(Cv::new("cv.hevc", CodecId::Hevc, &[8, 10], &[RateKind::Qp, RateKind::Abr, RateKind::Intra], false, 0)));
+    registry.register(Arc::new(Cv::new("cv.hevc", CodecId::Hevc, &[8, 10], &[RateKind::Qp, RateKind::Abr, RateKind::Intra], true, 0)));
     #[cfg(feature = "av1")]
     registry.register(Arc::new(Cv::new("cv.av1", CodecId::Av1, &[8, 10], &[RateKind::Cq, RateKind::Abr, RateKind::Intra], true, 0)));
     #[cfg(feature = "vp9")]
@@ -308,12 +308,9 @@ impl Engine for CvEngine {
             }
             #[cfg(feature = "hevc")]
             Kind::Hevc(enc) => {
-                if hints.force_key {
-                    return Err(EncodeError::InvalidFrame(format!("{} cannot force a keyframe", self.id)));
-                }
                 let ([y, u, v], y_stride, uv_stride) = planes16(&frame, enc.config().profile.bit_depth(), &mut self.wide)?;
                 let p = enc
-                    .encode_at(&craft_video::hevc::Frame { y, u, v, y_stride, uv_stride }, pts)
+                    .encode_at_with_key(&craft_video::hevc::Frame { y, u, v, y_stride, uv_stride }, pts, hints.force_key)
                     .map_err(|e| EncodeError::Engine { engine: self.id.clone(), message: e.to_string() })?;
                 self.queue.push_back(Packet { data: p.data, pts: p.pts, dts: p.dts, keyframe: p.keyframe });
             }

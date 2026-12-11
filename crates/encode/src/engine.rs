@@ -105,7 +105,7 @@ pub trait Engine: Send {
     fn delay(&self) -> u32 {
         0
     }
-    /// How far the first packet's decode time lies before zero (B-frame reorder), as a positive
+    /// How far the first packet's decode time lies before the first PTS (B-frame reorder), as a positive
     /// number of time-base ticks for an edit list; `None` until the first packet or without reorder.
     fn media_start(&self) -> Option<i64> {
         None

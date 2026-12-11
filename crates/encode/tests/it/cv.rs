@@ -175,10 +175,11 @@ fn reordering_engine_holds_packets_until_finish_drains_them() {
     let mut engine = registry().open(&req).unwrap().engine;
     assert!(engine.delay() > 0, "the default H.264 settings use B-frames");
 
+    let first_pts = 9 * TICK;
     let mut packets = Vec::new();
     for i in 0..FRAMES {
         let p = picture(i);
-        engine.submit(input(&p), i as i64 * TICK, &FrameHints::default()).unwrap();
+        engine.submit(input(&p), first_pts + i as i64 * TICK, &FrameHints::default()).unwrap();
         while let Some(packet) = engine.receive().unwrap() {
             packets.push(packet);
         }
@@ -190,22 +191,45 @@ fn reordering_engine_holds_packets_until_finish_drains_them() {
     assert_eq!(packets.len(), FRAMES);
     let mut pts: Vec<i64> = packets.iter().map(|p| p.pts).collect();
     pts.sort_unstable();
-    assert_eq!(pts, (0..FRAMES as i64).map(|i| i * TICK).collect::<Vec<_>>());
+    assert_eq!(pts, (0..FRAMES as i64).map(|i| first_pts + i * TICK).collect::<Vec<_>>());
     assert!(packets.windows(2).all(|w| w[0].dts < w[1].dts), "decode order");
     assert!(packets[0].keyframe);
-    assert!(packets[0].dts < 0, "B-frame reorder starts decoding before zero");
-    assert_eq!(engine.media_start(), Some(-packets[0].dts));
+    assert_eq!(packets[0].dts, first_pts - TICK);
+    assert_eq!(engine.media_start(), Some(TICK));
 
     let p = picture(0);
-    assert!(matches!(engine.submit(input(&p), FRAMES as i64 * TICK, &FrameHints::default()), Err(EncodeError::Finished)));
+    assert!(matches!(engine.submit(input(&p), first_pts + FRAMES as i64 * TICK, &FrameHints::default()), Err(EncodeError::Finished)));
     assert!(matches!(engine.finish(), Err(EncodeError::Finished)));
 }
 
 #[test]
-fn a_forced_keyframe_is_refused_by_an_engine_that_cannot_force_one() {
+fn hevc_decodes_a_forced_key_at_the_requested_pts() {
+    use craft_video::hevc::decode::Decoder;
+
     let mut req = request(CodecId::Hevc, RateMode::Qp(30));
     req.keyint = 100;
-    let mut engine = registry().open(&req).unwrap().engine;
+    let opened = registry().open(&req).unwrap();
+    assert!(opened.resolved.factory.caps().force_key);
+    let mut engine = opened.engine;
+    let mut decoder = Decoder::from_hvcc(&engine.codec_params().extradata).unwrap();
+
+    for i in 0..4 {
+        let p = picture(i);
+        engine.submit(input(&p), i as i64 * TICK, &FrameHints { force_key: i == 2 }).unwrap();
+    }
+    let mut decoded = Vec::new();
+    for packet in engine.finish().unwrap() {
+        assert_eq!(packet.keyframe, packet.pts == 0 || packet.pts == 2 * TICK);
+        decoded.extend(decoder.decode(&packet.data, packet.pts).unwrap());
+    }
+    decoded.extend(decoder.flush());
+    let frames: Vec<_> = decoded.iter().map(|p| (p.pts, p.key)).collect();
+    assert_eq!(frames, [(0, true), (TICK, false), (2 * TICK, true), (3 * TICK, false)]);
+}
+
+#[test]
+fn a_forced_keyframe_is_refused_by_an_engine_that_cannot_force_one() {
+    let mut engine = registry().open(&request(CodecId::H264, RateMode::Crf(23.0))).unwrap().engine;
     let p = picture(0);
     let err = engine.submit(input(&p), 0, &FrameHints { force_key: true }).unwrap_err();
     assert!(matches!(err, EncodeError::InvalidFrame(_)));
