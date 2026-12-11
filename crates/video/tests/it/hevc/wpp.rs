@@ -120,16 +120,22 @@ fn wavefront_rows_decode_to_the_reconstruction() {
     assert_eq!(decode(&run, "256x64"), 0, "a picture with one CTU row was coded with wavefront rows");
 }
 
-/// Rows coded at once give the same bytes as rows coded one at a time (the serial oracle).
+/// Rows coded at once give the same bytes as rows coded one at a time (the serial oracle). Each
+/// worker count runs in a rayon pool of exactly that size: the encoder caps its workers at the
+/// pool it runs in, so on a smaller shared pool the 4-worker case would code with fewer.
+#[cfg(feature = "threads")]
 #[test]
 fn the_number_of_workers_does_not_change_the_bytes() {
+    let pool = |n| rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap();
     for bd in [8, 10] {
         for (w, h) in SIZES {
             let pics = clip(w, h, bd);
             let serial = encode(config(w, h, bd, true, 1), &pics);
             assert!(serial.skipped > 0, "{w}x{h} {bd}-bit: the static region was not reused");
+            let synced = decode(&serial, &format!("{w}x{h} {bd}-bit"));
+            assert_eq!(synced, pics.len() as u64, "{w}x{h} {bd}-bit: a picture does not signal entropy_coding_sync");
             for threads in [2, 4] {
-                let par = encode(config(w, h, bd, true, threads), &pics);
+                let par = pool(threads).install(|| encode(config(w, h, bd, true, threads), &pics));
                 assert!(par.packets == serial.packets, "{w}x{h} {bd}-bit: {threads} workers code other bytes than one");
                 assert!(par.recons == serial.recons, "{w}x{h} {bd}-bit: {threads} workers reconstruct another picture than one");
                 assert_eq!(par.skipped, serial.skipped, "{w}x{h} {bd}-bit: {threads} workers reuse other blocks than one");
