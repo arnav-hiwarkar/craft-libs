@@ -1,7 +1,9 @@
 //! The only module that calls SVT-AV1 (AGENTS.md: `unsafe` lives here and in the generated
-//! bindings). These functions are crate-internal and rely on `lib.rs` for two preconditions it
-//! checks before every call: every plane holds `stride * rows` samples (`Encoder::send` checks the
-//! visible samples and copies a plane whose last row is short into a full-stride buffer), and `send`/`packet`/`send_eos` run only after `init` succeeded.
+//! bindings). These functions are crate-internal and rely on `lib.rs` for three preconditions it
+//! upholds before every call: every plane holds `stride * rows` samples (`Encoder::send` checks the
+//! visible samples and copies a plane whose last row is short into a full-stride buffer); 10-bit
+//! planes are `u16` buffers viewed as bytes, so they keep the 2-byte alignment the library's
+//! `uint16_t` reads need; and `send`/`packet`/`send_eos` run only after `init` succeeded.
 #![allow(unsafe_code)]
 
 use std::ffi::CString;
@@ -101,7 +103,7 @@ impl Handle {
     }
 
     /// Sends one 4:2:0 picture. `planes` hold 8-bit samples, or 16-bit little-endian samples as bytes
-    /// for 10-bit input; `strides` are in samples. The caller has checked every plane is long enough
+    /// for 10-bit input (each such plane 2-byte aligned); `strides` are in samples. The caller has checked every plane is long enough
     /// for the configured size; the library copies the picture before it returns.
     pub(crate) fn send(&mut self, planes: [&[u8]; 3], strides: [u32; 3], pts: i64, key: bool) -> Result<(), SvtError> {
         // The library takes `*mut` but only reads input planes.
@@ -123,7 +125,8 @@ impl Handle {
             ..Default::default()
         };
         // SAFETY: the encoder is initialised; `header` and `io` live on this frame for the whole call,
-        // the planes are long enough for the configured size (checked by the caller) and the library
+        // the planes are long enough for the configured size and 10-bit planes are 2-byte aligned
+        // (both upheld by the caller), and the library
         // copies them before returning.
         let code = unsafe { sys::svt_av1_enc_send_picture(self.component.as_ptr(), &mut header) };
         if code == sys::EbErrorType::EB_NoErrorFrameSkipped {

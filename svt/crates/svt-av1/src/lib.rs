@@ -266,31 +266,24 @@ impl Encoder {
         if force_key && !self.config.force_keys {
             return Err(SvtError::InvalidFrame("force_key needs Config::force_keys".into()));
         }
-        let bytes: [&[u8]; 3] = match (frame.planes, self.config.bit_depth) {
+        let rows = self.plane_rows();
+        let full: [usize; 3] = std::array::from_fn(|i| frame.strides[i] as usize * rows[i] as usize);
+        match (frame.planes, self.config.bit_depth) {
             (Planes::Eight(p), BitDepth::Eight) => {
                 self.check_planes([p[0].len(), p[1].len(), p[2].len()], frame.strides)?;
-                p
+                let owned: [Option<Vec<u8>>; 3] = std::array::from_fn(|i| padded(p[i], full[i]));
+                let planes: [&[u8]; 3] = std::array::from_fn(|i| owned[i].as_deref().unwrap_or(p[i]));
+                self.handle.send(planes, frame.strides, frame.pts, force_key)
             }
             (Planes::Ten(p), BitDepth::Ten) => {
                 self.check_planes([p[0].len(), p[1].len(), p[2].len()], frame.strides)?;
-                [bytes_of(p[0]), bytes_of(p[1]), bytes_of(p[2])]
+                // Padded as `u16`, so the copy keeps the alignment the encoder's `uint16_t` reads need.
+                let owned: [Option<Vec<u16>>; 3] = std::array::from_fn(|i| padded(p[i], full[i]));
+                let planes: [&[u8]; 3] = std::array::from_fn(|i| bytes_of(owned[i].as_deref().unwrap_or(p[i])));
+                self.handle.send(planes, frame.strides, frame.pts, force_key)
             }
-            _ => return Err(SvtError::InvalidFrame("plane depth differs from Config::bit_depth".into())),
-        };
-        let sample = if self.config.bit_depth == BitDepth::Ten { 2 } else { 1 };
-        let rows = self.plane_rows();
-        // The encoder's Arm copy steps its source one full stride past each row it reads, so a
-        // plane whose last row stops short of the stride is copied into a full-stride buffer.
-        let owned: [Option<Vec<u8>>; 3] = std::array::from_fn(|i| {
-            let full = frame.strides[i] as usize * rows[i] as usize * sample;
-            (bytes[i].len() < full).then(|| {
-                let mut padded = bytes[i].to_vec();
-                padded.resize(full, 0);
-                padded
-            })
-        });
-        let planes: [&[u8]; 3] = std::array::from_fn(|i| owned[i].as_deref().unwrap_or(bytes[i]));
-        self.handle.send(planes, frame.strides, frame.pts, force_key)
+            _ => Err(SvtError::InvalidFrame("plane depth differs from Config::bit_depth".into())),
+        }
     }
 
     /// Rows of Y, U and V.
@@ -342,6 +335,18 @@ impl Encoder {
             }
         }
     }
+}
+
+/// A copy of `plane` zero-padded to `full` samples, or `None` if it already holds them.
+///
+/// The encoder's Arm copy steps its source one full stride past each row it reads, so a plane
+/// whose last row stops short of the stride is copied into a full-stride buffer.
+fn padded<T: Copy + Default>(plane: &[T], full: usize) -> Option<Vec<T>> {
+    (plane.len() < full).then(|| {
+        let mut out = plane.to_vec();
+        out.resize(full, T::default());
+        out
+    })
 }
 
 /// The bytes of 10-bit samples in native order, which the encoder reads as little-endian `u16`.
