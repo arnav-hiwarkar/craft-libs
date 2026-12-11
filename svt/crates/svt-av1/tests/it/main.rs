@@ -2,10 +2,18 @@
 
 use craft_svt_av1::{BitDepth, Config, Encoder, Frame, Packet, Planes, RateControl, SvtError};
 use craft_video::av1::decode::{Decoder, Picture};
+use std::sync::{Mutex, MutexGuard};
 
 const W: u32 = 128;
 const H: u32 = 96;
 const FRAMES: usize = 8;
+
+/// Only one encoder may be open per process, and the tests share one process: each test that
+/// opens one holds this first.
+fn one_encoder() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// A moving diagonal gradient with `max` as the largest sample value.
 fn plane(w: u32, h: u32, t: usize, max: u16) -> Vec<u16> {
@@ -70,6 +78,7 @@ fn psnr(a: &[u16], b: &[u16], max: u16) -> f64 {
 }
 
 fn round_trip(config: &Config, pad: u32) {
+    let _one = one_encoder();
     let max = if config.bit_depth == BitDepth::Ten { 1023 } else { 255 };
     let frames = clip(config.width, config.height, max);
     let (header, packets) = encode(config, &frames, pad);
@@ -105,6 +114,12 @@ fn odd_size_with_padded_rows_decodes_back() {
 }
 
 #[test]
+fn wide_chroma_with_odd_rows_and_padded_rows_decodes_back() {
+    // 32-wide chroma with 33 rows: the row-pair copy kernels step one stride past the last row.
+    round_trip(&fast(64, 66, BitDepth::Eight), 7);
+}
+
+#[test]
 fn vbr_clip_decodes_back() {
     let mut config = fast(W, H, BitDepth::Eight);
     config.rate_control = RateControl::Vbr { kbps: 2000 };
@@ -117,11 +132,13 @@ fn ten_bit_clip_decodes_back() {
 }
 
 #[test]
-fn encoders_open_and_drop_repeatedly() {
+fn a_second_encoder_opens_only_after_the_first_is_dropped() {
+    let _one = one_encoder();
     for _ in 0..3 {
         let a = Encoder::open(&fast(W, H, BitDepth::Eight)).expect("open");
-        let b = Encoder::open(&fast(W, H, BitDepth::Ten)).expect("open a second at once");
-        drop((a, b));
+        assert!(matches!(Encoder::open(&fast(W, H, BitDepth::Ten)), Err(SvtError::Busy)), "a second open while one exists");
+        drop(a);
+        drop(Encoder::open(&fast(W, H, BitDepth::Ten)).expect("open once the first is dropped"));
     }
 }
 
@@ -130,6 +147,7 @@ fn forced_key_frame_lands_where_asked() {
     let mut config = Config::new(W, H, (25, 1));
     config.preset = 12;
     config.force_keys = true;
+    let _one = one_encoder();
     let mut encoder = Encoder::open(&config).expect("open");
     let frames = clip(W, H, 255);
     let mut packets = Vec::new();
@@ -148,6 +166,7 @@ fn forced_key_frame_lands_where_asked() {
 #[test]
 fn bad_input_is_refused_before_the_library_sees_it() {
     let config = Config::new(W, H, (25, 1));
+    let _one = one_encoder();
     let mut encoder = Encoder::open(&config).expect("open");
     let y = vec![0u8; (W * H) as usize - 1];
     let c = vec![128u8; (W * H / 4) as usize];

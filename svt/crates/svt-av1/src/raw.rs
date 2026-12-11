@@ -34,11 +34,10 @@ pub(crate) struct RawPacket {
     pub eos: bool,
 }
 
-/// SVT-AV1's init writes process-wide CPU dispatch tables (same values every time). Two inits at
-/// once would race each other; this lock keeps them one at a time. Encoders already running
-/// still read the tables while a later init rewrites them with identical values (upstream issue,
-/// recorded as a bug).
-static INIT: Mutex<()> = Mutex::new(());
+/// Whether an initialised encoder exists in this process. SVT-AV1's init rewrites process-wide
+/// CPU dispatch tables without atomics while any running encoder's workers read them, so a second
+/// encoder may not initialise until the first is deinitialised (upstream issue, recorded as a bug).
+static LIVE: Mutex<bool> = Mutex::new(false);
 
 fn check(call: &'static str, code: sys::EbErrorType) -> Result<(), SvtError> {
     if code == sys::EbErrorType::EB_ErrorNone { Ok(()) } else { Err(SvtError::Library { call, code: i64::from(code.0) }) }
@@ -78,11 +77,16 @@ impl Handle {
         // SAFETY: the handle came from init_handle and the configuration is live; the library copies it.
         let code = unsafe { sys::svt_av1_enc_set_parameter(self.component.as_ptr(), &mut *self.config) };
         check("svt_av1_enc_set_parameter", code)?;
+        let mut live = LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *live {
+            return Err(SvtError::Busy);
+        }
         // A failed init can still hold allocations only `svt_av1_enc_deinit` frees, so Drop
-        // deinitialises once init has been attempted.
+        // deinitialises (and frees the slot) once init has been attempted.
+        *live = true;
         self.initialised = true;
-        let _one_at_a_time = INIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        // SAFETY: the handle is configured and has not been initialised yet.
+        // SAFETY: the handle is configured and has not been initialised yet, and no other encoder is
+        // initialised, so no worker reads the dispatch tables this call writes.
         let code = unsafe { sys::svt_av1_enc_init(self.component.as_ptr()) };
         check("svt_av1_enc_init", code)
     }
@@ -199,6 +203,8 @@ impl Drop for Handle {
         if self.initialised {
             // SAFETY: the encoder was initialised and is deinitialised once, here.
             unsafe { sys::svt_av1_enc_deinit(self.component.as_ptr()) };
+            // Deinit has stopped this encoder's workers, so the next one may initialise.
+            *LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = false;
         }
         // SAFETY: the handle came from init_handle and is destroyed once, here; nothing uses it after.
         unsafe { sys::svt_av1_enc_deinit_handle(self.component.as_ptr()) };

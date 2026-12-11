@@ -19,9 +19,9 @@
 //!
 //! Input is 4:2:0 only (the encoder's only layout), 8-bit or 10-bit. All FFI is in `raw`.
 //!
-//! Several encoders may run at once. Known upstream issue: opening one rewrites SVT-AV1's
-//! process-wide CPU dispatch tables (without atomics) while running encoders read them. Every
-//! value written is a valid function pointer; this crate only keeps two opens from overlapping.
+//! One encoder may be open per process at a time: [`Encoder::open`] returns [`SvtError::Busy`]
+//! while another exists. SVT-AV1's init rewrites process-wide CPU dispatch tables, without
+//! atomics, that a running encoder's workers read (an upstream issue), so encoders cannot overlap.
 #![cfg(not(target_arch = "wasm32"))]
 
 mod raw;
@@ -39,6 +39,9 @@ pub enum SvtError {
     /// A call made in the wrong state, such as `send` after `flush`.
     #[error("encoder state: {0}")]
     State(&'static str),
+    /// Another encoder is open in this process; drop it first.
+    #[error("another SVT-AV1 encoder is open in this process")]
+    Busy,
     /// The library returned an error code.
     #[error("{call} failed with SVT-AV1 error {code:#x}")]
     Library { call: &'static str, code: i64 },
@@ -211,7 +214,7 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    /// Validates `config` and starts an encoder.
+    /// Validates `config` and starts an encoder; [`SvtError::Busy`] if another is open in this process.
     pub fn open(config: &Config) -> Result<Encoder, SvtError> {
         config.validate()?;
         let mut handle = raw::Handle::new()?;
