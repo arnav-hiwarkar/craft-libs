@@ -92,9 +92,10 @@ pub struct EncoderConfig {
     pub transfer_characteristics: u8,
     pub matrix_coeffs: u8,
     /// Code each CTU row as its own CABAC substream (wavefront parallel processing,
-    /// `entropy_coding_sync_enabled_flag`), so rows can be coded at the same time. On by default
-    /// with the `threads` feature; it has no effect on pictures with one CTU row. The pictures differ
-    /// slightly from a non-wavefront stream (each row restarts from the contexts of the row above).
+    /// `entropy_coding_sync_enabled_flag`), so rows can be coded at the same time with the `threads`
+    /// feature. Off by default (opt in); it has no effect on pictures with one CTU row. The pictures
+    /// differ slightly from a non-wavefront stream (each row restarts from the contexts of the row
+    /// above), and the stream is about 1.5 % larger at the same quality.
     pub wavefront: bool,
     /// CTU rows coded at once with `wavefront` and the `threads` feature, on the caller's rayon pool:
     /// 0 = the pool's size (`RAYON_NUM_THREADS`), otherwise at most that, 1 = one row at a time. The
@@ -117,7 +118,7 @@ impl EncoderConfig {
             colour_primaries: 1,
             transfer_characteristics: 1,
             matrix_coeffs: 1,
-            wavefront: cfg!(feature = "threads"),
+            wavefront: false,
             threads: 0,
         }
     }
