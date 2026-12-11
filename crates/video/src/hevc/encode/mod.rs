@@ -3,7 +3,9 @@
 //! Main and Main 10 profiles, 4:2:0, one slice per picture: IDR pictures and single-reference P
 //! pictures (no reordering), 64x64 CTUs with rate-distortion coding-unit decisions (8x8 .. 64x64),
 //! intra (35 modes, NxN at 8x8), merge / skip and AMVP inter prediction with quarter-sample motion,
-//! DCT / DST transforms and CABAC. The deblocking filter is on; SAO is not used.
+//! DCT / DST transforms and CABAC. The deblocking filter is on; SAO is not used. With
+//! [`EncoderConfig::wavefront`] each CTU row is its own CABAC substream (wavefront parallel
+//! processing), and with the `threads` feature several rows are coded at once.
 //!
 //! ```
 //! use craft_video::hevc::{Encoder, EncoderConfig, Frame};
@@ -26,6 +28,7 @@ mod params;
 #[rustfmt::skip]
 mod tables;
 mod transform;
+mod wpp;
 
 use craft_media::bitstream::BitWriter;
 use craft_media::{CodecId, CodecParams};
@@ -88,6 +91,16 @@ pub struct EncoderConfig {
     pub colour_primaries: u8,
     pub transfer_characteristics: u8,
     pub matrix_coeffs: u8,
+    /// Code each CTU row as its own CABAC substream (wavefront parallel processing,
+    /// `entropy_coding_sync_enabled_flag`), so rows can be coded at the same time with the `threads`
+    /// feature. Off by default (opt in); it has no effect on pictures with one CTU row. The pictures
+    /// differ slightly from a non-wavefront stream (each row restarts from the contexts of the row
+    /// above), and the stream is about 1.5 % larger at the same quality.
+    pub wavefront: bool,
+    /// CTU rows coded at once with `wavefront` and the `threads` feature, on the caller's rayon pool:
+    /// 0 = the pool's size (`RAYON_NUM_THREADS`), otherwise at most that, 1 = one row at a time. The
+    /// bytes do not depend on it.
+    pub threads: usize,
 }
 
 impl EncoderConfig {
@@ -105,6 +118,8 @@ impl EncoderConfig {
             colour_primaries: 1,
             transfer_characteristics: 1,
             matrix_coeffs: 1,
+            wavefront: false,
+            threads: 0,
         }
     }
 }
@@ -286,8 +301,10 @@ impl Encoder {
             matrix_coeffs: cfg.matrix_coeffs,
             fps_num: cfg.fps_num,
             fps_den: cfg.fps_den,
+            // Wavefront rows need at least two CTU rows to differ from one substream.
+            wavefront: cfg.wavefront && coded_height > (1 << params::LOG2_CTB),
         };
-        let sets = [params::vps(&seq), params::sps(&seq), params::pps()];
+        let sets = [params::vps(&seq), params::sps(&seq), params::pps(&seq)];
         let rc = kbps.map(|k| RateCtl::new(k, &cfg));
         Ok(Encoder { cfg, seq, sets, poc: 0, last_pts: None, reference: None, recon: None, rc, static_skip: true, static_skipped: 0 })
     }
@@ -337,6 +354,19 @@ impl Encoder {
     /// was created (for tests and benchmark reports).
     pub fn static_skipped_samples(&self) -> u64 {
         self.static_skipped
+    }
+
+    /// CTU rows coded at once ([`EncoderConfig::threads`]).
+    #[cfg(feature = "threads")]
+    fn workers(&self) -> usize {
+        let pool = rayon::current_num_threads();
+        if self.cfg.threads == 0 { pool } else { self.cfg.threads.min(pool) }
+    }
+
+    /// Without the `threads` feature, rows are coded one at a time.
+    #[cfg(not(feature = "threads"))]
+    fn workers(&self) -> usize {
+        1
     }
 
     /// Copy the input into coded-size planes, replicating the right / bottom edges.
@@ -427,15 +457,27 @@ impl Encoder {
             bw.write_ue(5 - MAX_MERGE_CAND as u32); // five_minus_max_num_merge_cand
         }
         bw.write_se(qp - 26); // slice_qp_delta (init_qp = 26)
-        // byte_alignment()
-        bw.write_bits(1, 1);
-        bw.align_zero();
 
         let ctx = cabac::init_contexts(qp, if idr { 0 } else { 1 });
-        let mut enc = cabac::CabacEncoder::new(bw, ctx);
-        let static_skipped = fc.encode(&mut enc);
+        let (rbsp, static_skipped) = if self.seq.wavefront {
+            let (substreams, static_skipped) = wpp::encode_rows(&mut fc, ctx, self.workers());
+            params::entry_points(&mut bw, &substreams);
+            // byte_alignment(), then slice_segment_data(): the substreams in row order.
+            bw.write_bits(1, 1);
+            bw.align_zero();
+            for s in &substreams {
+                bw.write_bytes(s);
+            }
+            (bw.finish(), static_skipped)
+        } else {
+            // byte_alignment()
+            bw.write_bits(1, 1);
+            bw.align_zero();
+            let mut enc = cabac::CabacEncoder::new(bw, ctx);
+            let static_skipped = fc.encode(&mut enc);
+            (enc.finish().finish(), static_skipped)
+        };
         fc.deblock();
-        let rbsp = enc.finish().finish();
         let nal = nal_unit(if idr { NAL_IDR_N_LP } else { NAL_TRAIL_R }, &rbsp);
         let mut data = Vec::with_capacity(nal.len() + 4);
         data.extend_from_slice(&(nal.len() as u32).to_be_bytes());
