@@ -137,10 +137,36 @@ fn a_second_encoder_opens_only_after_the_first_is_dropped() {
     let _one = one_encoder();
     for _ in 0..3 {
         let a = Encoder::open(&fast(W, H, BitDepth::Eight)).expect("open");
-        assert!(matches!(Encoder::open(&fast(W, H, BitDepth::Ten)), Err(SvtError::Busy)), "a second open while one exists");
+        let competing = std::thread::spawn(|| Encoder::open(&fast(W, H, BitDepth::Ten))).join().expect("thread");
+        assert!(matches!(competing, Err(SvtError::Busy)), "a second open on another thread while one exists");
         drop(a);
         drop(Encoder::open(&fast(W, H, BitDepth::Ten)).expect("open once the first is dropped"));
     }
+}
+
+#[test]
+fn a_failed_native_setup_leaves_the_slot_free() {
+    let _one = one_encoder();
+    let mut refused = fast(W, H, BitDepth::Eight);
+    // The identity matrix needs 4:4:4; this crate passes it on and the library refuses it.
+    refused.colour.matrix = 0;
+    let err = Encoder::open(&refused).err().expect("the library refuses identity-matrix 4:2:0");
+    assert!(matches!(err, SvtError::Library { .. } | SvtError::InvalidConfig(_)), "{err:?}");
+    drop(Encoder::open(&fast(W, H, BitDepth::Eight)).expect("open after a refused open"));
+}
+
+#[test]
+fn an_encoder_dropped_by_a_panic_leaves_the_slot_free() {
+    let _one = one_encoder();
+    let unwound = std::panic::catch_unwind(|| {
+        let mut encoder = Encoder::open(&fast(W, H, BitDepth::Eight)).expect("open");
+        let eight: Vec<Vec<u8>> = clip(W, H, 255)[0].iter().map(|p| p.iter().map(|&s| s as u8).collect()).collect();
+        let frame = Frame { planes: Planes::Eight([&eight[0], &eight[1], &eight[2]]), strides: [W, W / 2, W / 2], pts: 0 };
+        encoder.send(&frame, false).expect("send");
+        panic!("unwinding with a picture queued");
+    });
+    assert!(unwound.is_err());
+    drop(Encoder::open(&fast(W, H, BitDepth::Eight)).expect("open after the panic"));
 }
 
 #[test]
