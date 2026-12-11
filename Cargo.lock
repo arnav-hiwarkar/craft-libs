@@ -1768,6 +1768,7 @@ dependencies = [
  "craft-esign",
  "craft-evm",
  "craft-ews",
+ "craft-export-core",
  "craft-exr",
  "craft-fcproj-format",
  "craft-fig",

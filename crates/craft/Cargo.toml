@@ -251,6 +251,7 @@ craft-trace = { workspace = true, optional = true }
 craft-asr = { workspace = true, optional = true }
 craft-nest = { workspace = true, optional = true }
 craft-naming = { workspace = true, optional = true }
+craft-export-core = { workspace = true, optional = true }
 
 [features]
 ui = [
@@ -498,6 +499,8 @@ esign = ["dep:craft-esign"]
 evm = ["dep:craft-evm"]
 
 ews = ["dep:craft-ews"]
+
+export-core = ["dep:craft-export-core"]
 
 exr = ["dep:craft-exr"]
 exr-decode = ["exr", "craft-exr/decode"]
@@ -813,8 +816,10 @@ platform-clipboard = ["platform", "craft-platform/clipboard"]
 platform-clipboard-system = ["platform", "craft-platform/clipboard-system"]
 platform-diagnostics = ["platform", "craft-platform/diagnostics"]
 platform-pointer = ["platform", "craft-platform/pointer"]
+platform-power = ["platform", "craft-platform/power"]
 platform-screen = ["platform", "craft-platform/screen"]
 platform-testing = ["platform", "craft-platform/testing"]
+platform-thread-qos = ["platform", "craft-platform/thread-qos"]
 platform-trash = ["platform", "craft-platform/trash"]
 platform-usage = ["platform", "craft-platform/usage"]
 platform-watch-events = ["platform", "craft-platform/watch-events"]
