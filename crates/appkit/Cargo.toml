@@ -1,6 +1,6 @@
 [package]
 name = "craft-appkit"
-description = "The macOS menu-tracking observers, Save panel calls, Core Graphics display calls and pen tablet event monitor that need `unsafe`, behind a safe API, so no other crate allows `unsafe`."
+description = "Safe wrappers for macOS AppKit, display, input, scheduling and power calls"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,6 +13,7 @@ repository.workspace = true
 # fields of mouse and tablet events (`tablet`).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
+libc = "0.2"
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSPanel", "NSPopUpButton", "NSResponder", "NSSavePanel", "NSView", "NSWindow"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGDataProvider", "CGDirectDisplay", "CGError", "CGImage"] }

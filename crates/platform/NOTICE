@@ -12,5 +12,6 @@ and current application implementations:
 Sources: https://github.com/storytold/pdfcraft, https://github.com/storytold/cadcraft,
 https://github.com/storytold/craft-launcher, https://github.com/storytold/photocraft,
 https://github.com/storytold/filmcraft, https://github.com/storytold/effectcraft.
+Thread QoS follows the priority mapping from FilmCraft crates/platform/src/thread_priority.rs (6b5fe80b).
 Copyright (c) 2026 ArtCraft Team and the respective application and craft-libs contributors.
 All adapted source is licensed MIT OR Apache-2.0.
