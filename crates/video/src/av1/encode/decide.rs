@@ -6,13 +6,12 @@
 use crate::av1::encode::pred::{INTRA_MODES_USED, InterBlock, IntraEdge, Plane, edges, half_planes, predict_inter, predict_intra};
 use crate::av1::encode::tables::{
     AC_QLOOKUP, BLOCK_8X8, BLOCK_64X64, DC_PRED, DC_QLOOKUP, DCT_DCT, DEFAULT_SCAN_4X4, DEFAULT_SCAN_8X8, DEFAULT_SCAN_16X16, DEFAULT_SCAN_32X32,
-    MODE_TO_TXFM, NEWMV, NUM_4X4_BLOCKS_WIDE, PARTITION_SPLIT, PARTITION_SUBSIZE, TX_4X4, TX_8X8, TX_16X16, TX_32X32, TX_64X64, TX_SET_DCTONLY,
-    TX_SET_INTER_3, TX_SET_INTRA_2, TX_SIZE_SQR_UP, TX_TYPE_IN_SET_INTER, TX_TYPE_IN_SET_INTRA,
+    GLOBALMV, MODE_TO_TXFM, NEWMV, NUM_4X4_BLOCKS_WIDE, PARTITION_SPLIT, PARTITION_SUBSIZE, TX_4X4, TX_8X8, TX_16X16, TX_32X32, TX_64X64,
+    TX_SET_DCTONLY, TX_SET_INTER_3, TX_SET_INTRA_2, TX_SIZE_SQR_UP, TX_TYPE_IN_SET_INTER, TX_TYPE_IN_SET_INTRA,
 };
 use crate::av1::encode::transform::{forward_2d, inverse_2d};
 
 /// Decisions for one coded block.
-#[derive(Clone)]
 pub(crate) struct Leaf {
     pub bsize: usize,
     pub is_inter: bool,
@@ -41,6 +40,12 @@ pub(crate) struct RefFrame {
     pub lf_level: u32,
     /// The CDFs saved at the end of the frame (loaded by the next frame).
     pub cdfs: Box<crate::av1::encode::cdf::Cdfs>,
+    /// The padded source the frame was coded from, kept with its reconstruction so that a
+    /// static block is only ever compared with the source of the reference it copies. `None`
+    /// when static skipping is off.
+    pub src: Option<[Plane; 3]>,
+    /// Luma samples of the frame coded as static zero-motion skip blocks.
+    pub static_samples: u64,
 }
 
 pub(crate) struct FrameGeom {
@@ -130,7 +135,6 @@ struct ReconBuffers<'a> {
 }
 
 /// Outcome of trying one transform block; the levels and the reconstruction stay in `TxScratch`.
-#[derive(Clone, Copy)]
 struct TxEval {
     nonzero: bool,
     dist: f64,
@@ -183,6 +187,12 @@ pub(crate) struct Decider<'a> {
     half: [Vec<u16>; 3],
     /// Transform buffers, taken out while a block is being tried (see `code_tx`).
     scratch: Option<Box<TxScratch>>,
+    /// Per 8x8 luma block of the padded frame (with its two 4x4 chroma blocks): the source equals
+    /// the source of `refr`. Empty when static skipping is off (see `set_previous_source`).
+    static8: Vec<bool>,
+    /// Visible luma samples coded as static skip blocks so far (blocks of a discarded split are
+    /// taken back out).
+    pub static_samples: u64,
 }
 
 const MODE_BITS_INTRA: f64 = 3.0;
@@ -223,7 +233,47 @@ impl<'a> Decider<'a> {
                 None => Default::default(),
             },
             scratch: None,
+            static8: Vec::new(),
+            static_samples: 0,
         }
+    }
+
+    /// Enables static skipping: `prev` is the source `refr` was reconstructed from. Every 8x8
+    /// block whose source equals it in all three planes is coded as a zero-motion skip block (a
+    /// copy of the reference) without any search. Off on intra frames and when the planes differ
+    /// in size.
+    pub fn set_previous_source(&mut self, prev: &[Plane; 3]) {
+        self.static8.clear();
+        if self.intra_only || self.refr.is_none() {
+            return;
+        }
+        let (pw, ph) = self.g.padded(0);
+        let (cols, rows) = (pw / 8, ph / 8);
+        let mut map = vec![true; cols * rows];
+        for p in 0..3 {
+            let (a, b) = (&self.src[p], &prev[p]);
+            if a.stride != b.stride || a.data.len() != b.data.len() || a.stride == 0 {
+                return;
+            }
+            let n = 8 >> (p > 0) as usize;
+            for (y, (ra, rb)) in a.data.chunks_exact(a.stride).zip(b.data.chunks_exact(b.stride)).enumerate().take(rows * n) {
+                let row = &mut map[(y / n) * cols..(y / n + 1) * cols];
+                for (s, (ca, cb)) in row.iter_mut().zip(ra.chunks_exact(n).zip(rb.chunks_exact(n))) {
+                    *s &= ca == cb;
+                }
+            }
+        }
+        self.static8 = map;
+    }
+
+    /// Whether every 8x8 block of the block at (r, c) is static.
+    fn is_static(&self, r: usize, c: usize, n4: usize) -> bool {
+        if self.static8.is_empty() {
+            return false;
+        }
+        let cols = self.g.padded(0).0 / 8;
+        let (r8, c8, n8) = (r / 2, c / 2, (n4 / 2).max(1));
+        (r8..r8 + n8).all(|y| self.static8.get(y * cols + c8..y * cols + c8 + n8).is_some_and(|row| row.iter().all(|&s| s)))
     }
 
     /// Decides one 64x64 superblock (reconstruction is written to `rec`).
@@ -255,10 +305,7 @@ impl<'a> Decider<'a> {
 
     /// Marks the transform block of `plane` covering the block at (r, c) as decoded.
     fn mark_decoded(&mut self, plane: usize, r: usize, c: usize, n4: usize) {
-        let s = (plane > 0) as usize;
-        let by = (r & 15) >> s;
-        let bx = (c & 15) >> s;
-        let step = (n4 >> s).max(1);
+        let (by, bx, step) = Self::decoded_region(plane, r, c, n4);
         for i in 0..step {
             for j in 0..step {
                 if by + i + 1 < 35 && bx + j + 1 < 35 {
@@ -336,6 +383,10 @@ impl<'a> Decider<'a> {
         if !can_none {
             return self.split(r, c, sub, half, parent_mv);
         }
+        if self.is_static(r, c, n4) {
+            let (leaf, cost) = self.static_leaf(r, c, bsize);
+            return (Node::Leaf(Box::new(leaf)), cost + self.lambda);
+        }
         let before = self.snapshot(r, c, n4);
         let (leaf, cost_none) = self.leaf(r, c, bsize, parent_mv);
         let cost_none = cost_none + self.lambda * 1.0;
@@ -349,6 +400,7 @@ impl<'a> Decider<'a> {
         let after_none = self.snapshot(r, c, n4);
         self.restore(&before, r, c, n4);
         let pm = if leaf.is_inter { Some(leaf.mv) } else { parent_mv };
+        let static_before = self.static_samples;
         let (node, cost_split) = self.split(r, c, sub, half, pm);
         let cost_split = cost_split + self.lambda * 2.0;
         if cost_split < cost_none {
@@ -356,6 +408,8 @@ impl<'a> Decider<'a> {
         } else {
             self.restore(&after_none, r, c, n4);
             self.set_mvs(r, c, n4, if leaf.is_inter { leaf.mv } else { [0, 0] });
+            // static blocks inside the discarded split are not coded
+            self.static_samples = static_before;
             (Node::Leaf(Box::new(leaf)), cost_none)
         }
     }
@@ -368,7 +422,6 @@ impl<'a> Decider<'a> {
         (Node::Split(Box::new([n0, n1, n2, n3])), c0 + c1 + c2 + c3)
     }
 
-    /// Best coding of the block as a single (NONE partition) block.
     fn leaf(&mut self, r: usize, c: usize, bsize: usize, parent_mv: Option<[i32; 2]>) -> (Leaf, f64) {
         let n4 = NUM_4X4_BLOCKS_WIDE[bsize] as usize;
         if self.intra_only {
@@ -405,7 +458,6 @@ impl<'a> Decider<'a> {
         let mut best_levels = [0i32; 32 * 32];
         let mut best_recon = [0u16; 32 * 32];
         let n = 1usize << log2;
-        // luma
         let e = IntraEdge {
             x: c * 4,
             y: r * 4,
@@ -534,7 +586,7 @@ impl<'a> Decider<'a> {
         let log2 = n.trailing_zeros();
         // Inter blocks are only decided with a reference frame; without one, code intra.
         let Some(refr) = self.refr else { return self.intra_leaf(r, c, bsize) };
-        let (mv, mv_bits) = self.motion_search(r, c, n, parent_mv);
+        let (mv, mv_bits) = self.motion_search(refr, r, c, n, parent_mv);
         let mut pred = vec![0u16; n * n];
         let mut tx = Vec::with_capacity(3);
         let mut dist = 0.0;
@@ -581,11 +633,54 @@ impl<'a> Decider<'a> {
         (leaf, dist + self.lambda * bits)
     }
 
-    /// Full-sample motion search: candidate vectors then a shrinking diamond search.
+    /// Codes a block whose source equals the source of the reference as a zero-motion skip block:
+    /// the reference block is copied, with no motion, mode, transform or partition search. The
+    /// writer signals the zero vector as GLOBALMV (no global motion), and a skip block carries
+    /// no residual, so the decoder copies the same reference samples.
+    fn static_leaf(&mut self, r: usize, c: usize, bsize: usize) -> (Leaf, f64) {
+        // `static8` is only set with a reference frame.
+        let Some(refr) = self.refr else { return self.intra_leaf(r, c, bsize) };
+        let n4 = NUM_4X4_BLOCKS_WIDE[bsize] as usize;
+        let n = n4 * 4;
+        let mut pred = vec![0u16; n * n];
+        let mut dist = 0.0;
+        for p in 0..3 {
+            let s = (p > 0) as usize;
+            let (vw, vh) = self.g.visible(p);
+            let pn = n >> s;
+            let (x, y) = ((c * 4) >> s, (r * 4) >> s);
+            predict_inter(
+                &refr.planes[p],
+                &InterBlock {
+                    last_x: vw as i32 - 1,
+                    last_y: vh as i32 - 1,
+                    x,
+                    y,
+                    width: pn,
+                    height: pn,
+                    mv: [0, 0],
+                    subsampling: s,
+                    bit_depth: self.bd,
+                },
+                &mut pred[..pn * pn],
+            );
+            dist += self.sse(p, x, y, pn, &pred[..pn * pn]);
+            self.put(p, x, y, pn, &pred[..pn * pn]);
+            self.mark_decoded(p, r, c, n4);
+        }
+        self.set_mvs(r, c, n4, [0, 0]);
+        let (vw, vh) = self.g.visible(0);
+        self.static_samples += (n.min(vw.saturating_sub(c * 4)) * n.min(vh.saturating_sub(r * 4))) as u64;
+        let leaf =
+            Leaf { bsize, is_inter: true, y_mode: GLOBALMV, uv_mode: DC_PRED, tx_type_y: DCT_DCT, mv: [0, 0], skip: true, coefs: Default::default() };
+        // zero vector (1.5 bits, as in `inter_leaf`) and the skip flag
+        (leaf, dist + self.lambda * 2.5)
+    }
+
+    /// Full-sample candidate and diamond search followed by subpixel refinement.
     /// Returns the vector and an estimate of its coding cost in bits.
-    fn motion_search(&self, r: usize, c: usize, n: usize, parent_mv: Option<[i32; 2]>) -> ([i32; 2], f64) {
+    fn motion_search(&self, refr: &RefFrame, r: usize, c: usize, n: usize, parent_mv: Option<[i32; 2]>) -> ([i32; 2], f64) {
         let g = self.g;
-        let Some(refr) = self.refr else { return ([0, 0], 0.0) };
         let mi = |rr: usize, cc: usize| self.mvs[rr * g.mi_cols + cc];
         let mut pred_mv = [0, 0];
         let mut cands: Vec<[i32; 2]> = vec![[0, 0]];
@@ -670,7 +765,7 @@ impl<'a> Decider<'a> {
         // half- then quarter-sample refinement (plus the exact neighbour candidates)
         let mut buf = vec![0u16; n * n];
         let sub_cost = |m: [i32; 2], buf: &mut Vec<u16>, bound: f64| -> f64 {
-            self.search_block(m, c * 4, r * 4, n, buf);
+            self.search_block(&refr.planes[0], m, c * 4, r * 4, n, buf);
             let lb = self.lambda_sad * mv_bits(m);
             self.sad_bounded(0, [c * 4, r * 4], n, buf, [lb, bound]) as f64 + lb
         };
@@ -706,8 +801,7 @@ impl<'a> Decider<'a> {
 
     /// Approximate luma prediction for motion search: exact at whole and half-sample
     /// positions (precomputed planes), averaged neighbours at quarter-sample positions.
-    fn search_block(&self, mv: [i32; 2], x: usize, y: usize, n: usize, out: &mut [u16]) {
-        let Some(refr) = self.refr else { return };
+    fn search_block(&self, ref_luma: &Plane, mv: [i32; 2], x: usize, y: usize, n: usize, out: &mut [u16]) {
         let (w, h) = (self.g.width as i32, self.g.height as i32);
         // per axis: up to two (integer offset, half) taps
         let axis = |v: i32| -> ([(i32, bool); 2], usize) {
@@ -729,7 +823,7 @@ impl<'a> Decider<'a> {
             let sx = (xx + ox).clamp(0, w - 1) as usize;
             let sy = (yy + oy).clamp(0, h - 1) as usize;
             match (hx, hy) {
-                (false, false) => refr.planes[0].at(sx, sy),
+                (false, false) => ref_luma.at(sx, sy),
                 (true, false) => self.half[0][sy * w as usize + sx],
                 (false, true) => self.half[1][sy * w as usize + sx],
                 (true, true) => self.half[2][sy * w as usize + sx],
@@ -750,7 +844,7 @@ impl<'a> Decider<'a> {
                 let (oy, hy) = ay[k.min(ny - 1)];
                 let (sx, sy) = ((x0 + ox) as usize, (y0 + oy) as usize);
                 match (hx, hy) {
-                    (false, false) => (&refr.planes[0].data, refr.planes[0].stride, sy * refr.planes[0].stride + sx),
+                    (false, false) => (&ref_luma.data, ref_luma.stride, sy * ref_luma.stride + sx),
                     (true, false) => (&self.half[0], w as usize, sy * w as usize + sx),
                     (false, true) => (&self.half[1], w as usize, sy * w as usize + sx),
                     (true, true) => (&self.half[2], w as usize, sy * w as usize + sx),
@@ -839,7 +933,6 @@ impl<'a> Decider<'a> {
         let mut total = 0u64;
         for by in (0..n).step_by(K) {
             for bx in (0..n).step_by(K) {
-                // d[i] holds row i of the differences
                 let mut d = [[0i32; K]; K];
                 for (i, di) in d.iter_mut().enumerate() {
                     let row = &src.row(y + by + i)[x + bx..x + bx + K];

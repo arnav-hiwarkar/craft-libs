@@ -142,6 +142,11 @@ dependencies:
         commit: 'sha1-9000827ccba6bdab643e8b6fd33ac0654aef8333'
         owner_id: 44036562
         repo_id: 192626254
+    'actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405':
+        ref: 'v6.2.0'
+        commit: 'sha1-a309ff8b426b58ec0e2a45f0f869d46889d02405'
+        owner_id: 44036562
+        repo_id: 192625525
     'actions/setup-python@v7.1.0':
         ref: 'v7.1.0'
         commit: 'sha1-6d4fd22b20465ccc0f7354476588e8df7c9ca0e0'
@@ -160,6 +165,7 @@ dependencies:
         uses:
             - 'actions/cache@caa296126883cff596d87d8935842f9db880ef25'
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+            - 'actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405'
             - 'mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba'
             - 'storytold/craft-common-actions@main'
             - 'taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83'

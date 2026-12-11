@@ -96,7 +96,12 @@ craft-snappy = { workspace = true, optional = true }
 thiserror = { workspace = true }
 rayon = { workspace = true, optional = true }
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# ARM64 macOS and Linux assemble rav1e with the C toolchain. The x86-64 path requires NASM,
+# which the all-features CI jobs do not install.
+[target.'cfg(all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))'.dependencies]
+rav1e = { version = "0.8", default-features = false, features = ["asm"], optional = true }
+
+[target.'cfg(not(any(target_arch = "wasm32", all(target_arch = "aarch64", any(target_os = "macos", target_os = "linux")))))'.dependencies]
 rav1e = { version = "0.8", default-features = false, optional = true }
 
 [dev-dependencies]
