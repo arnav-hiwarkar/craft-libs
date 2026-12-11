@@ -19,9 +19,12 @@ fn clip(w: u32, h: u32, max: u16) -> Vec<[Vec<u16>; 3]> {
     (0..FRAMES).map(|t| [plane(w, h, t, max), plane(cw, ch, t + 7, max), plane(cw, ch, t + 13, max)]).collect()
 }
 
-/// `tight` rows of `w` samples re-laid with `pad` extra samples per row.
+/// `tight` rows of `w` samples re-laid with `pad` extra samples per row; the last row stops at its
+/// last sample, as a cropped view of a bigger buffer would.
 fn with_stride(tight: &[u16], w: u32, pad: u32) -> Vec<u16> {
-    tight.chunks(w as usize).flat_map(|row| row.iter().copied().chain(std::iter::repeat_n(0, pad as usize))).collect()
+    let mut out: Vec<u16> = tight.chunks(w as usize).flat_map(|row| row.iter().copied().chain(std::iter::repeat_n(0, pad as usize))).collect();
+    out.truncate(out.len() - pad as usize);
+    out
 }
 
 /// Encodes `frames` with every row padded by `pad` samples.
@@ -154,6 +157,10 @@ fn bad_input_is_refused_before_the_library_sees_it() {
     let full = vec![0u8; (W * H) as usize];
     let narrow = Frame { planes: Planes::Eight([&full, &c, &c]), strides: [W - 1, W / 2, W / 2], pts: 0 };
     assert!(matches!(encoder.send(&narrow, false), Err(SvtError::InvalidFrame(_))));
+
+    let short_chroma = vec![128u8; (W * H / 4) as usize - 1];
+    let frame = Frame { planes: Planes::Eight([&full, &c, &short_chroma]), strides: [W, W / 2, W / 2], pts: 0 };
+    assert!(matches!(encoder.send(&frame, false), Err(SvtError::InvalidFrame(_))), "short chroma plane");
 
     let ten = vec![0u16; (W * H) as usize];
     let wrong_depth = Frame { planes: Planes::Ten([&ten, &ten, &ten]), strides: [W, W / 2, W / 2], pts: 0 };

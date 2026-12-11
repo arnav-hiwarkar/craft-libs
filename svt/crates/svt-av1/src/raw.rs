@@ -1,7 +1,7 @@
 //! The only module that calls SVT-AV1 (AGENTS.md: `unsafe` lives here and in the generated
 //! bindings). These functions are crate-internal and rely on `lib.rs` for two preconditions it
-//! checks before every call: pictures match the configured size (`Encoder::send` pads them, see
-//! `padded`), and `send`/`packet`/`send_eos` run only after `init` succeeded.
+//! checks before every call: every plane holds `stride * rows` samples (`Encoder::send` checks the
+//! visible samples and copies a plane whose last row is short into a full-stride buffer), and `send`/`packet`/`send_eos` run only after `init` succeeded.
 #![allow(unsafe_code)]
 
 use std::ffi::CString;

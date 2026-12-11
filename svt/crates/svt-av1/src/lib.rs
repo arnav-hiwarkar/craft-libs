@@ -18,6 +18,10 @@
 //! ```
 //!
 //! Input is 4:2:0 only (the encoder's only layout), 8-bit or 10-bit. All FFI is in `raw`.
+//!
+//! Several encoders may run at once. Known upstream issue: opening one rewrites SVT-AV1's
+//! process-wide CPU dispatch tables (without atomics) while running encoders read them. Every
+//! value written is a valid function pointer; this crate only keeps two opens from overlapping.
 #![cfg(not(target_arch = "wasm32"))]
 
 mod raw;
@@ -273,7 +277,26 @@ impl Encoder {
             }
             _ => return Err(SvtError::InvalidFrame("plane depth differs from Config::bit_depth".into())),
         };
-        self.handle.send(bytes, frame.strides, frame.pts, force_key)
+        let sample = if self.config.bit_depth == BitDepth::Ten { 2 } else { 1 };
+        let rows = self.plane_rows();
+        // The encoder's Arm copy steps its source one full stride past each row it reads, so a
+        // plane whose last row stops short of the stride is copied into a full-stride buffer.
+        let owned: [Option<Vec<u8>>; 3] = std::array::from_fn(|i| {
+            let full = frame.strides[i] as usize * rows[i] as usize * sample;
+            (bytes[i].len() < full).then(|| {
+                let mut padded = bytes[i].to_vec();
+                padded.resize(full, 0);
+                padded
+            })
+        });
+        let planes: [&[u8]; 3] = std::array::from_fn(|i| owned[i].as_deref().unwrap_or(bytes[i]));
+        self.handle.send(planes, frame.strides, frame.pts, force_key)
+    }
+
+    /// Rows of Y, U and V.
+    fn plane_rows(&self) -> [u32; 3] {
+        let (_, ch) = self.config.chroma();
+        [self.config.height, ch, ch]
     }
 
     /// Checks each plane holds `stride * (rows - 1) + width` samples and each stride covers a row.
