@@ -101,9 +101,15 @@ impl<F> FrameQueue<F> {
         Ok(())
     }
 
-    fn finish(&self) {
-        self.lock().done = true;
+    /// Marks the render complete, unless a cancel already won: then the job did not finish.
+    fn finish(&self) -> Result<(), SinkError> {
+        let mut state = self.lock();
+        if state.cancelled {
+            return Err(SinkError::Cancelled);
+        }
+        state.done = true;
         self.changed.notify_all();
+        Ok(())
     }
 }
 
@@ -140,18 +146,21 @@ impl<F> FrameSink<F> for PlanSink<'_, F> {
 
 /// Has `source` render the plan's spans into `queue`, then marks the queue finished.
 /// A render error, a refused frame or a short render cancels the queue so the encoder stops.
-/// A queue serves one job: a second render into it is refused as [`SinkError::Cancelled`].
+/// A cancel that lands before the render is marked finished fails it as [`SinkError::Cancelled`],
+/// even when the app's renderer returned success. A queue serves one job: a second render
+/// into it is refused as [`SinkError::Cancelled`].
 pub fn render_plan<S: ExportSource + ?Sized>(source: &mut S, plan: &Plan, queue: &FrameQueue<S::Frame>) -> Result<(), S::Error> {
     let spans = plan.spans();
     let mut sink = PlanSink { queue, spans: &spans, next: spans.first().map(|span| span.start), span: 0 };
-    let result = source.render_spans(&spans, &mut sink).and_then(|()| match sink.next {
-        Some(next) => Err(SinkError::Missing { next }.into()),
-        None => Ok(()),
+    let result = source.render_spans(&spans, &mut sink).and_then(|()| {
+        match sink.next {
+            Some(next) => Err(SinkError::Missing { next }),
+            None => queue.finish(),
+        }
+        .map_err(S::Error::from)
     });
-    if result.is_ok() {
-        queue.finish()
-    } else {
-        queue.cancel()
+    if result.is_err() {
+        queue.cancel();
     }
     result
 }
@@ -161,7 +170,9 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
     use std::thread;
+    use std::time::Duration;
 
     use super::{FrameQueue, RenderBudget, render_plan};
     use crate::plan::{FrameRate, Plan, plan_chunks};
@@ -270,6 +281,99 @@ mod tests {
         let queue = bounded(64);
         assert_eq!(render_plan(&mut FakeApp::default(), &plan, &queue), Ok(()));
         assert_eq!(render_plan(&mut FakeApp::default(), &plan, &queue), Err(SinkError::Cancelled), "one job per queue");
+        Ok(())
+    }
+
+    #[derive(Debug, Eq, PartialEq)]
+    enum Step {
+        Pushing(u64),
+        Pushed(u64),
+    }
+
+    /// An app that reports each push before and after it, so a test can pause the consumer
+    /// while the renderer is mid-push.
+    struct Reporting(Sender<Step>);
+
+    impl ExportSource for Reporting {
+        type Frame = u64;
+        type Error = SinkError;
+
+        fn render_spans(&mut self, spans: &[Span], sink: &mut dyn FrameSink<u64>) -> Result<(), SinkError> {
+            for index in spans.iter().flat_map(|span| span.start..span.end) {
+                let _ = self.0.send(Step::Pushing(index));
+                sink.push(index, index)?;
+                let _ = self.0.send(Step::Pushed(index));
+            }
+            Ok(())
+        }
+    }
+
+    fn wait_for(steps: &mpsc::Receiver<Step>, want: &Step) {
+        while steps.recv().is_ok_and(|step| step != *want) {}
+    }
+
+    // A full queue holds the renderer's next push until the consumer takes a frame, or
+    // refuses it once the job is cancelled. The bounded wait only limits how long a broken
+    // queue has to show itself; a correct one never sends the step it guards against.
+    #[test]
+    fn a_full_queue_holds_the_next_push_until_a_pop_or_cancel() -> Result<(), Box<dyn std::error::Error>> {
+        let plan = plan(Span::new(0, 3))?;
+        for cancel in [false, true] {
+            let queue = bounded(2);
+            let (send, steps) = mpsc::channel();
+            let mut app = Reporting(send);
+            let (result, held, freed, taken) = thread::scope(|scope| {
+                let render = scope.spawn(|| render_plan(&mut app, &plan, &queue));
+                wait_for(&steps, &Step::Pushing(2));
+                let held = steps.recv_timeout(Duration::from_millis(200));
+                let mut taken = Vec::new();
+                let freed = if cancel {
+                    queue.cancel();
+                    None
+                } else {
+                    taken.extend(queue.pop());
+                    Some(steps.recv())
+                };
+                taken.extend(std::iter::from_fn(|| queue.pop()));
+                (render.join(), held, freed, taken)
+            });
+            let result = result.map_err(|_| "render thread panicked")?;
+            assert_eq!(held, Err(RecvTimeoutError::Timeout), "a push went past the full budget");
+            if cancel {
+                assert_eq!(result, Err(SinkError::Cancelled));
+                assert!(taken.is_empty());
+                assert!(steps.try_iter().all(|step| step != Step::Pushed(2)), "the held frame was admitted after the cancel");
+            } else {
+                assert_eq!(freed, Some(Ok(Step::Pushed(2))), "a pop frees a slot for the held push");
+                assert_eq!(result, Ok(()));
+                assert_eq!(taken, [(0, 0), (1, 1), (2, 2)]);
+            }
+        }
+        Ok(())
+    }
+
+    /// An app that is cancelled after its last push, before its renderer returns.
+    struct CancelledOnReturn<'q>(&'q FrameQueue<u64>);
+
+    impl ExportSource for CancelledOnReturn<'_> {
+        type Frame = u64;
+        type Error = SinkError;
+
+        fn render_spans(&mut self, spans: &[Span], sink: &mut dyn FrameSink<u64>) -> Result<(), SinkError> {
+            for index in spans.iter().flat_map(|span| span.start..span.end) {
+                sink.push(index, index)?;
+            }
+            self.0.cancel();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_cancel_after_the_last_push_fails_the_render() -> Result<(), Box<dyn std::error::Error>> {
+        let plan = plan(Span::new(0, 3))?;
+        let queue = bounded(8);
+        assert_eq!(render_plan(&mut CancelledOnReturn(&queue), &plan, &queue), Err(SinkError::Cancelled));
+        assert_eq!(queue.pop(), None);
         Ok(())
     }
 }
