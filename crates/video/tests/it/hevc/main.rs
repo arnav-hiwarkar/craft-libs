@@ -41,3 +41,7 @@ fn colour_description_reaches_the_vui() {
         }
     }
 }
+
+mod force_key;
+#[cfg(feature = "hevc-decode")]
+mod static_skip;

@@ -6,8 +6,8 @@ no `unsafe`, builds for `wasm32-unknown-unknown`).
 ## Large frame fallback
 
 The optional `av1-large-encode` feature exposes `LargeEncoder`, a tiled rav1e-backed encoder for
-8-bit 4:2:0 frames up to 8192 samples per side. Use it when the clean-room `Encoder`'s one-tile
-limits (4096 samples per side and 2304 superblocks) would reject the frame. It supports constant
+8-bit 4:2:0 frames up to 8192 samples per side. The clean-room `Encoder` codes pictures up to the
+level 6 limits in tiles itself (see Tiles below); `LargeEncoder` is the rav1e-backed alternative. It supports constant
 quantizer rate control. `push` returns packets available so far, which can be empty while frames
 are buffered; `finish` returns delayed packets. Each packet includes its input frame number for
 matching durations. The fallback is native only; the clean-room encoder remains available without
@@ -28,12 +28,21 @@ the feature and supports 8- and 10-bit input.
 - **Frames**: a `KEY_FRAME` every `keyint` frames, `INTER_FRAME`s otherwise. Inter frames use
   slot 0 (the previous reconstruction) for all seven references and refresh slot 0 only, so
   `LAST_FRAME` is always the previous frame. CDFs adapt per symbol and are saved at the end of
-  every frame; inter frames load them from `LAST_FRAME` (`primary_ref_frame` = 0). One tile,
+  every frame; inter frames load them from `LAST_FRAME` (`primary_ref_frame` = 0).
   `TX_MODE_LARGEST`, `reduced_tx_set`, no segmentation, no delta q / lf.
 - **Deblocking**: the normative loop filter (7.14) runs on the reconstruction; the frame level
   (the same for both luma directions and both chroma planes, no deltas, sharpness 0) is searched
   per frame for the lowest luma error.
-- **Tiles**: the multi-symbol arithmetic encoder is the exact inverse of the spec's symbol
+- **Tiles**: uniform tile spacing chosen from the picture size alone: one tile while the tile
+  limits (4096 samples wide, 4096x2304 samples of area) allow it, at least four from 1920x1080
+  samples up (2x2 at 1080p, 4K and 8K), more where a picture is too wide or too large. Each tile
+  has its own intra edges, neighbour motion vectors, coefficient and mode contexts and starts
+  from the frame's CDFs; the frame keeps tile 0's CDFs (`context_update_tile_id` = 0). Motion
+  vectors may point across tile edges into the whole reference, and the loop filter runs over
+  the whole frame, across tile edges. With the `threads` feature (native targets) the tiles
+  are coded in parallel on rayon's current pool; the bytes are the same on any number of
+  workers, and one worker (or no `threads`) codes them one after the other.
+- **Entropy coding**: the multi-symbol arithmetic encoder is the exact inverse of the spec's symbol
   decoder (8.2), including the exit process padding; CDF adaptation as in 8.2.6.
 - **Partitions**: 64x64 superblocks, `PARTITION_NONE` / `PARTITION_SPLIT` down to 8x8 chosen by
   a rate-distortion cost (SSE + λ·estimated bits); blocks crossing the frame edge are split as
@@ -46,6 +55,12 @@ the feature and supports 8- and 10-bit input.
   from neighbour / co-located / parent candidates, a whole-sample diamond search and half- then
   quarter-sample refinement (`allow_high_precision_mv` = 0); the normative 8-tap `EIGHTTAP`
   prediction for luma and chroma; skip blocks; per-block intra / inter choice.
+- **Static blocks** (`Encoder::set_static_skip`, on by default): an inter frame compares its
+  source with the source of the reference, per 8x8 block in all planes. A block that is static
+  all through is coded as a zero-motion (`GLOBALMV`) skip block, a copy of the reference, with no
+  search; a change re-enables the full decision for its blocks. `Encoder::static_skipped_samples`
+  counts the luma samples coded this way. The loop filter still runs on their block edges (AV1
+  filters block edges of skip blocks too), so encoder and decoder stay identical.
 - **Residual**: one transform per plane and block (4x4 ... 32x32): for intra luma `DCT_DCT` or
   the mode's preferred `ADST` combination (rate-distortion choice over the two best modes), the
   mode-dependent type for intra chroma, `DCT_DCT` for inter blocks; dead-zone quantisation with the
@@ -60,7 +75,7 @@ the feature and supports 8- and 10-bit input.
 
 ## Limits
 
-- One tile: width and height up to 4096 and at most 2304 superblocks (4096x2304 samples).
+- Pictures up to the level 6 limits: 16384 samples wide, 8704 high, 35 651 584 samples.
 - No CDEF or loop restoration, no compound prediction, no rectangular or 4xN blocks, no
   directional intra modes other than V / H, no CfL or palette, no transform-size splits, so
   compression is below mature encoders.

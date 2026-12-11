@@ -13,6 +13,10 @@ A small VP9 encoder for WebM export (profile 0, 8-bit 4:2:0, BT.709).
   (`error_resilient_mode` = 1: no dependence on earlier probability contexts or motion vectors),
   so `UsePrevFrameMvs` is never needed. No high-precision (1/8) vectors, no compound prediction,
   no intra blocks inside inter frames.
+* **Static blocks**: on an inter frame, a block whose Y/U/V source equals the previous frame's
+  source exactly is coded as a zero-vector skip (a copy of LAST, no residual) without motion
+  search or a partition decision. The source is kept with the reconstruction made from it, so a
+  block is only reused against the frame it was coded from (`Vp9Encoder::set_static_skip`).
 * **Loop filter**: the in-loop deblocking filter (§8.8) on every lossy frame; the level is the
   best of three trials against the source (sharpness 0, no mode/reference deltas).
 * **Probabilities**: per-frame forward updates in the compressed header (`diff_update_prob` /

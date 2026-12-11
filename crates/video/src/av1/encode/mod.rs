@@ -3,10 +3,9 @@
 //!
 //! Key frames and single-reference inter frames (LAST_FRAME = the previous frame), 64x64
 //! superblocks split down to 8x8 by rate-distortion decisions, intra modes DC / V / H / Paeth /
-//! smooth, full-sample motion search with the spec's motion vector prediction, DCT / ADST
-//! transforms up to 32x32, one tile per frame, in-loop filters off. See the crate README.
-//!
-//! Public API for AV1 video encoding pipelines.
+//! smooth, motion search with subpixel refinement, DCT / ADST transforms up to 32x32, uniform
+//! tiles (one for small pictures, at least four from 1080p up), and deblocking on the
+//! reconstructed frames. See the crate README.
 
 #![allow(clippy::needless_range_loop)]
 
@@ -29,11 +28,11 @@ use bitw::obu;
 use craft_media::bitstream::BitWriter;
 use craft_media::isobmff::Av1Config;
 use craft_media::{CodecId, CodecParams};
-use decide::{Decider, FrameGeom, RefFrame};
+use decide::{Decider, FrameCtx, FrameGeom, RefFrame};
 use loopfilter::{LfInfo, loop_filter};
 use pred::Plane;
-use tables::AC_QLOOKUP;
-use writer::TileWriter;
+use tables::{AC_QLOOKUP, MAX_TILE_AREA, MAX_TILE_COLS, MAX_TILE_ROWS, MAX_TILE_WIDTH};
+use writer::{TileWriter, append_tile_group, tile_size_bytes};
 
 /// Rate control.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +122,244 @@ impl std::error::Error for Error {}
 const OBU_SEQUENCE_HEADER: u8 = 1;
 const OBU_FRAME: u8 = 6;
 
+/// Largest picture: the level 6.x limits (Annex A: MaxHSize, MaxVSize, MaxPicSize), the same
+/// bound the crate's decoder accepts.
+const MAX_FRAME_WIDTH: u32 = 16384;
+const MAX_FRAME_HEIGHT: u32 = 8704;
+const MAX_FRAME_AREA: u64 = 35_651_584;
+/// Pictures with at least this many luma samples (1920x1080) are coded in at least four tiles.
+const MULTI_TILE_AREA: usize = 1920 * 1080;
+/// Annex A: luma samples per second of the largest tile (its MI rectangle) times the frame rate.
+const MAX_TILE_RATE: u64 = 588_251_136;
+
+/// Smallest `k` with `blk << k >= target` (tile_log2 of 5.9.15).
+fn tile_log2(blk: usize, target: usize) -> u32 {
+    let mut k = 0;
+    while (blk << k) < target {
+        k += 1;
+    }
+    k
+}
+
+/// One tile: its [MI row, MI col] origin in the frame and its own geometry (visible size).
+struct Tile {
+    origin: [usize; 2],
+    geom: FrameGeom,
+}
+
+/// A uniform tile layout (tile_info( ) with uniform_tile_spacing_flag = 1, 5.9.15) and its tiles
+/// in raster order.
+struct TileLayout {
+    cols_log2: u32,
+    rows_log2: u32,
+    min_cols_log2: u32,
+    max_cols_log2: u32,
+    min_rows_log2: u32,
+    max_rows_log2: u32,
+    tiles: Vec<Tile>,
+}
+
+impl TileLayout {
+    /// The layout for a frame: the fewest tiles the limits allow (MAX_TILE_WIDTH, MAX_TILE_AREA
+    /// per actual tile), and at least four actual tiles from `MULTI_TILE_AREA` up, as square as
+    /// the counts allow, with the largest tile within the Annex A tile rate at `fps_num / fps_den`.
+    /// Depends on the frame size and rate only.
+    fn for_frame(g: &FrameGeom, fps_num: u32, fps_den: u32) -> Option<TileLayout> {
+        let (sb_cols, sb_rows) = (g.sb_cols, g.sb_rows);
+        let max_width_sb = MAX_TILE_WIDTH >> 6;
+        let max_area_sb = MAX_TILE_AREA >> 12;
+        let min_cols_log2 = tile_log2(max_width_sb, sb_cols);
+        let max_cols_log2 = tile_log2(1, sb_cols.min(MAX_TILE_COLS));
+        let max_rows_log2 = tile_log2(1, sb_rows.min(MAX_TILE_ROWS));
+        let min_log2_tiles = min_cols_log2.max(tile_log2(max_area_sb, sb_rows * sb_cols));
+        let want_four = g.width * g.height >= MULTI_TILE_AREA;
+        for total in 0..=max_cols_log2 + max_rows_log2 {
+            let mut options: Vec<(u32, u32)> = (min_cols_log2..=max_cols_log2.min(total))
+                .map(|c| (c, total - c))
+                .filter(|&(c, r)| r <= max_rows_log2 && r >= min_log2_tiles.saturating_sub(c))
+                .collect();
+            // the most balanced split first, then more columns
+            options.sort_by_key(|&(c, r)| (c.abs_diff(r), std::cmp::Reverse(c)));
+            for (c, r) in options {
+                let width_sb = sb_cols.div_ceil(1 << c);
+                let height_sb = sb_rows.div_ceil(1 << r);
+                if width_sb > max_width_sb || width_sb * height_sb > max_area_sb {
+                    continue;
+                }
+                let tiles = tiles_for(g, c, r);
+                let largest = tiles.iter().map(|t| (t.geom.mi_cols * 4 * t.geom.mi_rows * 4) as u64).max().unwrap_or(0);
+                if (want_four && tiles.len() < 4) || largest * fps_num as u64 > MAX_TILE_RATE * fps_den as u64 {
+                    continue;
+                }
+                return Some(TileLayout {
+                    cols_log2: c,
+                    rows_log2: r,
+                    min_cols_log2,
+                    max_cols_log2,
+                    min_rows_log2: min_log2_tiles.saturating_sub(c),
+                    max_rows_log2,
+                    tiles,
+                });
+            }
+        }
+        None
+    }
+
+    /// tile_info( ) for this layout; `size_bytes` is the width of the tile size fields.
+    fn write(&self, w: &mut BitWriter, size_bytes: usize) {
+        w.write_bits(1, 1); // uniform_tile_spacing_flag
+        let increments = |w: &mut BitWriter, log2: u32, min: u32, max: u32| {
+            for _ in min..log2 {
+                w.write_bits(1, 1); // increment_tile_{cols,rows}_log2
+            }
+            if log2 < max {
+                w.write_bits(0, 1);
+            }
+        };
+        increments(w, self.cols_log2, self.min_cols_log2, self.max_cols_log2);
+        increments(w, self.rows_log2, self.min_rows_log2, self.max_rows_log2);
+        if self.cols_log2 > 0 || self.rows_log2 > 0 {
+            w.write_bits(0, self.cols_log2 + self.rows_log2); // context_update_tile_id
+            w.write_bits(size_bytes as u32 - 1, 2); // tile_size_bytes_minus_1
+        }
+    }
+}
+
+/// The tiles of a uniform layout with `1 << cols_log2` by `1 << rows_log2` tiles at most, in
+/// raster order.
+fn tiles_for(g: &FrameGeom, cols_log2: u32, rows_log2: u32) -> Vec<Tile> {
+    let cols = uniform_starts(g.sb_cols, cols_log2);
+    let rows = uniform_starts(g.sb_rows, rows_log2);
+    let mut tiles = Vec::with_capacity(cols.len() * rows.len());
+    for (i, &r0) in rows.iter().enumerate() {
+        let r1 = rows.get(i + 1).copied().unwrap_or(g.mi_rows);
+        for (j, &c0) in cols.iter().enumerate() {
+            let c1 = cols.get(j + 1).copied().unwrap_or(g.mi_cols);
+            let w = (c1 * 4).min(g.width) - c0 * 4;
+            let h = (r1 * 4).min(g.height) - r0 * 4;
+            tiles.push(Tile { origin: [r0, c0], geom: FrameGeom::new(w, h) });
+        }
+    }
+    tiles
+}
+
+/// MI starts of uniformly spaced tiles over `sb` superblocks with `1 << log2` tiles at most.
+fn uniform_starts(sb: usize, log2: u32) -> Vec<usize> {
+    let step = sb.div_ceil(1 << log2);
+    (0..sb).step_by(step).map(|s| s << 4).collect()
+}
+
+/// What one tile job leaves: its reconstruction, decision motion vectors and static-skip count
+/// (tile geometry) and the writer holding its syntax and loop filter metadata.
+struct TileOut<'a> {
+    rec: [Plane; 3],
+    mvs: Vec<[i32; 2]>,
+    static_samples: u64,
+    writer: TileWriter<'a>,
+}
+
+/// Decides and writes one tile.
+fn encode_tile<'a>(ctx: &FrameCtx<'a>, tile: &'a Tile, init: Option<&cdf::Cdfs>) -> TileOut<'a> {
+    let g = &tile.geom;
+    let mut dec = Decider::new(ctx, g, tile.origin);
+    let mut tw = TileWriter::with_tile(ctx.g, g, tile.origin, ctx.intra_only, ctx.qidx, init);
+    for sbr in 0..g.sb_rows {
+        tw.start_sb_row();
+        for sbc in 0..g.sb_cols {
+            let node = dec.superblock(sbr * 16, sbc * 16);
+            tw.superblock(sbr * 16, sbc * 16, &node);
+        }
+    }
+    TileOut { rec: dec.rec, mvs: dec.mvs, static_samples: dec.static_samples, writer: tw }
+}
+
+/// Runs the tile jobs one after the other, in raster order.
+fn encode_tiles_serial<'a>(ctx: &FrameCtx<'a>, tiles: &'a [Tile], init: Option<&cdf::Cdfs>) -> Vec<TileOut<'a>> {
+    tiles.iter().map(|t| encode_tile(ctx, t, init)).collect()
+}
+
+/// Runs the tile jobs, results in raster order. With the `threads` feature (native targets) the
+/// tiles of a multi-tile frame run on rayon's current pool; a one-worker pool runs them serially.
+/// Tiles are independent, so the output is the same on any number of workers.
+#[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+fn encode_tiles<'a>(ctx: &FrameCtx<'a>, tiles: &'a [Tile], init: Option<&cdf::Cdfs>) -> Vec<TileOut<'a>> {
+    use rayon::prelude::*;
+    if tiles.len() == 1 || rayon::current_num_threads() == 1 {
+        return encode_tiles_serial(ctx, tiles, init);
+    }
+    tiles.par_iter().map(|t| encode_tile(ctx, t, init)).collect()
+}
+
+#[cfg(not(all(feature = "threads", not(target_arch = "wasm32"))))]
+fn encode_tiles<'a>(ctx: &FrameCtx<'a>, tiles: &'a [Tile], init: Option<&cdf::Cdfs>) -> Vec<TileOut<'a>> {
+    encode_tiles_serial(ctx, tiles, init)
+}
+
+/// A coded frame before its header: the deblocked reconstruction, the decision motion vectors,
+/// the loop filter level, the tile data in raster order and tile 0's final CDFs.
+struct CodedTiles {
+    rec: [Plane; 3],
+    mvs: Vec<[i32; 2]>,
+    lf_level: u32,
+    tiles: Vec<Vec<u8>>,
+    cdfs: Box<cdf::Cdfs>,
+}
+
+/// Frame-wide loop filter metadata assembled from the tiles' (LfInfo layout).
+struct FrameLf {
+    mi_size: Vec<u8>,
+    skip: Vec<bool>,
+    is_inter: Vec<bool>,
+    tx: [Vec<u8>; 3],
+}
+
+impl FrameLf {
+    fn new(g: &FrameGeom) -> FrameLf {
+        let n = g.mi_cols * g.mi_rows;
+        FrameLf {
+            mi_size: vec![0; n],
+            skip: vec![false; n],
+            is_inter: vec![false; n],
+            tx: std::array::from_fn(|_| vec![0; (g.mi_cols + 32) * (g.mi_rows + 32)]),
+        }
+    }
+
+    /// Copies a tile's metadata to its place: mode info at luma MI positions, transform sizes at
+    /// plane-native MI positions (row stride `mi_cols + 32`).
+    fn put(&mut self, g: &FrameGeom, t: &Tile, info: &LfInfo) {
+        let [r0, c0] = t.origin;
+        let (lc, lr) = (t.geom.mi_cols, t.geom.mi_rows);
+        for y in 0..lr {
+            let (src, dst) = (y * lc, (r0 + y) * g.mi_cols + c0);
+            self.mi_size[dst..dst + lc].copy_from_slice(&info.mi_size[src..src + lc]);
+            self.skip[dst..dst + lc].copy_from_slice(&info.skip[src..src + lc]);
+            self.is_inter[dst..dst + lc].copy_from_slice(&info.is_inter[src..src + lc]);
+        }
+        for p in 0..3 {
+            let s = (p > 0) as usize;
+            let (cols, rows) = (lc.div_ceil(1 << s), lr.div_ceil(1 << s));
+            let (ls, fs) = (lc + 32, g.mi_cols + 32);
+            for y in 0..rows {
+                let (src, dst) = (y * ls, ((r0 >> s) + y) * fs + (c0 >> s));
+                self.tx[p][dst..dst + cols].copy_from_slice(&info.tx[p][src..src + cols]);
+            }
+        }
+    }
+
+    fn info(&self, g: &FrameGeom) -> LfInfo<'_> {
+        LfInfo {
+            mi_cols: g.mi_cols,
+            mi_rows: g.mi_rows,
+            width: g.width,
+            height: g.height,
+            mi_size: &self.mi_size,
+            skip: &self.skip,
+            is_inter: &self.is_inter,
+            tx: [&self.tx[0], &self.tx[1], &self.tx[2]],
+        }
+    }
+}
+
 /// Annex A level limits: (seq_level_idx, MaxPicSize, MaxHSize, MaxVSize, MaxDisplayRate,
 /// MaxBitrate (Main tier, Mbit/s)).
 const LEVELS: [(u8, u64, u32, u32, u64, u64); 14] = [
@@ -202,7 +439,7 @@ impl RateState {
     fn update(&mut self, key: bool, first: bool, q_used: f64, bits: f64, target: f64) {
         let err = (bits / target).log2().clamp(-1.5, 1.5);
         if first && key {
-            // four passes ran: the key frame quantizer is known, the inter one follows from the offset
+            // The inter quantizer starts at the chosen key frame quantizer minus the offset.
             self.q = (q_used - self.key_off).clamp(1.0, 255.0);
         } else if key {
             self.key_off = q_used - self.q + RC_GAIN * self.slope * err;
@@ -280,11 +517,16 @@ fn next_probe_q(bit_depth: u8, tried: &[(u8, f64)]) -> Option<u8> {
 pub struct Encoder {
     cfg: EncoderConfig,
     geom: FrameGeom,
+    tiles: TileLayout,
     level: u8,
     seq_obu: Vec<u8>,
     frame_num: u64,
     refr: Option<RefFrame>,
     rc: Option<RateState>,
+    /// See [`Encoder::set_static_skip`].
+    static_skip: bool,
+    /// Luma samples coded as static skip blocks over all frames.
+    static_samples: u64,
 }
 
 impl Encoder {
@@ -292,8 +534,11 @@ impl Encoder {
         if cfg.width == 0 || cfg.height == 0 {
             return Err(Error::InvalidConfig("empty frame".into()));
         }
-        if cfg.width > 4096 || cfg.height > 4096 {
-            return Err(Error::InvalidConfig(format!("{}x{} exceeds the single-tile limit (4096 samples per side)", cfg.width, cfg.height)));
+        if cfg.width > MAX_FRAME_WIDTH || cfg.height > MAX_FRAME_HEIGHT || cfg.width as u64 * cfg.height as u64 > MAX_FRAME_AREA {
+            return Err(Error::InvalidConfig(format!(
+                "{}x{} exceeds the level 6 picture limits ({MAX_FRAME_WIDTH}x{MAX_FRAME_HEIGHT}, {MAX_FRAME_AREA} samples)",
+                cfg.width, cfg.height
+            )));
         }
         if cfg.bit_depth != 8 && cfg.bit_depth != 10 {
             return Err(Error::InvalidConfig(format!("bit depth {} (8 or 10 supported)", cfg.bit_depth)));
@@ -302,9 +547,9 @@ impl Encoder {
             return Err(Error::InvalidConfig("frame rate".into()));
         }
         let geom = FrameGeom::new(cfg.width as usize, cfg.height as usize);
-        if geom.sb_cols * geom.sb_rows > 2304 {
-            return Err(Error::InvalidConfig(format!("{}x{} exceeds the single-tile area limit (MAX_TILE_AREA)", cfg.width, cfg.height)));
-        }
+        let Some(tiles) = TileLayout::for_frame(&geom, cfg.fps_num, cfg.fps_den) else {
+            return Err(Error::InvalidConfig(format!("{}x{}: no uniform tile layout within the tile limits", cfg.width, cfg.height)));
+        };
         if let RateControl::Bitrate { kbps } = cfg.rate
             && kbps == 0
         {
@@ -324,7 +569,7 @@ impl Encoder {
                 Some(RateState { frame_bits, q, key_off: -24.0, slope: RC_SLOPE, prev_inter: None, debt: 0.0 })
             }
         };
-        let mut enc = Encoder { cfg, geom, level, seq_obu: Vec::new(), frame_num: 0, refr: None, rc };
+        let mut enc = Encoder { cfg, geom, tiles, level, seq_obu: Vec::new(), frame_num: 0, refr: None, rc, static_skip: true, static_samples: 0 };
         let payload = enc.sequence_header_payload();
         obu(OBU_SEQUENCE_HEADER, &payload, &mut enc.seq_obu);
         Ok(enc)
@@ -413,7 +658,7 @@ impl Encoder {
     }
 
     /// uncompressed_header( ) (5.9) for a shown KEY_FRAME or an INTER_FRAME referencing slot 0.
-    fn frame_header(&self, w: &mut BitWriter, key: bool, qidx: u8, lf_level: u32) {
+    fn frame_header(&self, w: &mut BitWriter, key: bool, qidx: u8, lf_level: u32, size_bytes: usize) {
         w.write_bits(0, 1); // show_existing_frame
         w.write_bits(if key { 0 } else { 1 }, 2); // frame_type
         w.write_bits(1, 1); // show_frame
@@ -437,22 +682,7 @@ impl Encoder {
             w.write_bits(0, 1); // render_and_frame_size_different
         }
         w.write_bits(0, 1); // disable_frame_end_update_cdf
-        // tile_info( ): uniform spacing, one tile
-        let g = &self.geom;
-        let tile_log2 = |blk: usize, target: usize| {
-            let mut k = 0;
-            while (blk << k) < target {
-                k += 1;
-            }
-            k
-        };
-        w.write_bits(1, 1); // uniform_tile_spacing_flag
-        if tile_log2(1, g.sb_cols.min(64)) > 0 {
-            w.write_bits(0, 1); // increment_tile_cols_log2
-        }
-        if tile_log2(1, g.sb_rows.min(64)) > 0 {
-            w.write_bits(0, 1); // increment_tile_rows_log2
-        }
+        self.tiles.write(w, size_bytes);
         // quantization_params( )
         w.write_bits(qidx as u32, 8);
         w.write_bits(0, 1); // DeltaQYDc
@@ -526,28 +756,85 @@ impl Encoder {
     fn encode_frame(&self, src: &[Plane; 3], key: bool, qidx: u8) -> (Vec<u8>, RefFrame) {
         let g = &self.geom;
         let refr = if key { None } else { self.refr.as_ref() };
-        let mut dec = Decider::new(g, self.cfg.bit_depth as u32, qidx, key, src, refr);
-        let mut tw = TileWriter::new(g, key, qidx, refr.map(|r| &*r.cdfs));
-        for sbr in 0..g.sb_rows {
-            tw.start_sb_row();
-            for sbc in 0..g.sb_cols {
-                let node = dec.superblock(sbr * 16, sbc * 16);
-                tw.superblock(sbr * 16, sbc * 16, &node);
-            }
+        let mut ctx = FrameCtx::new(g, self.cfg.bit_depth as u32, qidx, key, src, refr);
+        if let Some(prev) = refr.filter(|_| self.static_skip).and_then(|r| r.src.as_ref()) {
+            ctx.set_previous_source(prev);
         }
-        let lf_level = self.pick_filter_level(&dec.rec, &tw.lf_info(), src, qidx);
-        loop_filter(&mut dec.rec, &tw.lf_info(), [lf_level; 4], self.cfg.bit_depth as u32, false, 1);
-        let (tile, cdfs) = tw.finish();
+        // Every tile starts from the same CDFs; the frame keeps tile 0's (context_update_tile_id).
+        let outs = encode_tiles(&ctx, &self.tiles.tiles, refr.map(|r| &*r.cdfs));
+        let static_samples = outs.iter().map(|o| o.static_samples).sum();
+        let CodedTiles { rec, mvs, lf_level, tiles, cdfs } = match <[TileOut; 1]>::try_from(outs) {
+            // one tile: its planes and metadata are the frame's, no copy
+            Ok([TileOut { mut rec, mvs, writer, .. }]) => {
+                let lf_level = self.deblock(&mut rec, &writer.lf_info(), src, qidx);
+                let (tile, cdfs) = writer.finish();
+                CodedTiles { rec, mvs, lf_level, tiles: vec![tile], cdfs }
+            }
+            Err(outs) => self.merge_tiles(outs, src, qidx),
+        };
+        let width = tile_size_bytes(&tiles);
         let mut w = BitWriter::new();
-        self.frame_header(&mut w, key, qidx, lf_level);
+        self.frame_header(&mut w, key, qidx, lf_level, width);
         w.align_zero();
-        // tile_group_obu( ): a single tile, no tile_start_and_end_present_flag
         let mut payload = w.finish();
-        payload.extend_from_slice(&tile);
+        append_tile_group(&mut payload, &tiles, width);
         let mut out = Vec::with_capacity(payload.len() + 8);
         obu(OBU_FRAME, &payload, &mut out);
-        let rf = RefFrame { planes: dec.rec, mvs: dec.mvs, lf_level, cdfs };
+        let rf = RefFrame { planes: rec, mvs, lf_level, cdfs, src: None, static_samples };
         (out, rf)
+    }
+
+    /// Picks the loop filter level for the frame and filters `rec` with it.
+    fn deblock(&self, rec: &mut [Plane; 3], info: &LfInfo, src: &[Plane; 3], qidx: u8) -> u32 {
+        let lf_level = self.pick_filter_level(rec, info, src, qidx);
+        loop_filter(rec, info, [lf_level; 4], self.cfg.bit_depth as u32, false, 1);
+        lf_level
+    }
+
+    /// Assembles the tiles of a multi-tile frame (reconstruction, motion vectors, loop filter
+    /// metadata), deblocks the whole frame across the tile edges and finishes the writers.
+    fn merge_tiles(&self, outs: Vec<TileOut>, src: &[Plane; 3], qidx: u8) -> CodedTiles {
+        let g = &self.geom;
+        let mut rec: [Plane; 3] = std::array::from_fn(|p| {
+            let (w, h) = g.padded(p);
+            Plane::new(w, h)
+        });
+        let mut mvs = vec![[0, 0]; g.mi_cols * g.mi_rows];
+        let mut lf = FrameLf::new(g);
+        let mut writers = Vec::with_capacity(outs.len());
+        for (t, out) in self.tiles.tiles.iter().zip(outs) {
+            let [r0, c0] = t.origin;
+            for p in 0..3 {
+                let s = (p > 0) as usize;
+                let (lw, lh) = t.geom.padded(p);
+                let (x0, y0) = ((c0 * 4) >> s, (r0 * 4) >> s);
+                let (dst, part) = (&mut rec[p], &out.rec[p]);
+                for y in 0..lh {
+                    let o = (y0 + y) * dst.stride + x0;
+                    dst.data[o..o + lw].copy_from_slice(&part.row(y)[..lw]);
+                }
+            }
+            let lc = t.geom.mi_cols;
+            for y in 0..t.geom.mi_rows {
+                let o = (r0 + y) * g.mi_cols + c0;
+                mvs[o..o + lc].copy_from_slice(&out.mvs[y * lc..y * lc + lc]);
+            }
+            lf.put(g, t, &out.writer.lf_info());
+            writers.push(out.writer);
+        }
+        let lf_level = self.deblock(&mut rec, &lf.info(g), src, qidx);
+        let mut tiles = Vec::with_capacity(writers.len());
+        let mut first_cdfs = None;
+        for w in writers {
+            let (data, cdfs) = w.finish();
+            tiles.push(data);
+            if first_cdfs.is_none() {
+                first_cdfs = Some(cdfs);
+            }
+        }
+        // `outs` holds at least two tiles here
+        let cdfs = first_cdfs.unwrap_or_else(|| cdf::Cdfs::new(qidx as u32));
+        CodedTiles { rec, mvs, lf_level, tiles, cdfs }
     }
 
     /// The loop filter level minimising the luma error (searched around a guess from the
@@ -613,7 +900,7 @@ impl Encoder {
         self.check_frame(frame)?;
         let key = force_key || self.frame_num.is_multiple_of(self.cfg.keyint.max(1) as u64);
         let src = self.load_source(frame);
-        let (frame_obu, rf) = match self.cfg.rate {
+        let (frame_obu, mut rf) = match self.cfg.rate {
             RateControl::ConstantQ(q) => self.encode_frame(&src, key, q.max(1)),
             RateControl::Bitrate { .. } => match self.rc.take() {
                 Some(mut rc) => {
@@ -626,6 +913,12 @@ impl Encoder {
                 None => self.encode_frame(&src, key, 128),
             },
         };
+        self.static_samples += rf.static_samples;
+        // The source travels with the reconstruction made from it, so the next frame compares
+        // against the source of exactly the reference it would copy.
+        if self.static_skip {
+            rf.src = Some(src);
+        }
         self.refr = Some(rf);
         self.frame_num += 1;
         let mut data = Vec::with_capacity(frame_obu.len() + self.seq_obu.len());
@@ -693,6 +986,20 @@ impl Encoder {
         self.refr.as_ref().map(|r| r.lf_level)
     }
 
+    /// Code blocks whose source is unchanged since the previous frame as zero-motion skip blocks
+    /// (a copy of the previous reconstruction) without any search. On by default. Turning it off
+    /// applies from the next frame; after turning it on, reuse starts one frame later (the
+    /// previous source is kept only while it is on).
+    pub fn set_static_skip(&mut self, on: bool) {
+        self.static_skip = on;
+    }
+
+    /// Luma samples coded as static zero-motion skip blocks (source unchanged since the previous
+    /// frame) over all frames encoded so far.
+    pub fn static_skipped_samples(&self) -> u64 {
+        self.static_samples
+    }
+
     /// The reconstruction of the last encoded frame (visible area, planes Y, U, V), equal to
     /// what a decoder outputs. For tests.
     #[doc(hidden)]
@@ -707,5 +1014,22 @@ impl Encoder {
             }
             v
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FrameGeom, MAX_TILE_RATE, TileLayout};
+
+    /// 8K at 120 frames per second needs smaller tiles than at 30: the largest tile stays within
+    /// the Annex A tile rate.
+    #[test]
+    fn a_high_frame_rate_splits_into_more_tiles() {
+        let g = FrameGeom::new(7680, 4320);
+        let at30 = TileLayout::for_frame(&g, 30, 1).unwrap();
+        let at120 = TileLayout::for_frame(&g, 120, 1).unwrap();
+        assert!(at120.tiles.len() > at30.tiles.len());
+        let largest = at120.tiles.iter().map(|t| (t.geom.mi_cols * 4 * t.geom.mi_rows * 4) as u64).max().unwrap();
+        assert!(largest * 120 <= MAX_TILE_RATE);
     }
 }

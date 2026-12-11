@@ -117,6 +117,8 @@ pub use craft_ecproj_format as ecproj_format;
 pub use craft_elf as elf;
 #[cfg(feature = "embroidery")]
 pub use craft_embroidery as embroidery;
+#[cfg(feature = "encode")]
+pub use craft_encode as encode;
 #[cfg(feature = "eps")]
 pub use craft_eps as eps;
 #[cfg(feature = "epub")]
