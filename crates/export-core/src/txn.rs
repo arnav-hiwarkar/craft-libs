@@ -319,7 +319,7 @@ impl Seek for Stage<'_> {
 /// are restored in reverse order. This requires exclusive control of the destination names
 /// during commit. Replacing existing files in a group requires hard-link support so the
 /// original files can be restored with their metadata intact. A process crash can leave a
-/// partial group, and rollback I/O errors are reported with any backup path for recovery.
+/// partial group and hidden `.old` backups. Rollback I/O errors report any retained backup path.
 pub struct TxnGroup<'a> {
     stages: Vec<Stage<'a>>,
 }
@@ -342,10 +342,12 @@ impl<'a> TxnGroup<'a> {
         {
             let mut paths = std::collections::HashSet::new();
             for stage in &stages {
-                if let Storage::File(file) = &stage.storage
-                    && !paths.insert(&file.destination.target().resolved)
-                {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate export destination"));
+                if let Storage::File(file) = &stage.storage {
+                    let resolved = &file.destination.target().resolved;
+                    let normalized = fs::canonicalize(resolved).unwrap_or_else(|_| resolved.clone());
+                    if !paths.insert(normalized) {
+                        return Err(io::Error::new(io::ErrorKind::InvalidInput, "duplicate export destination"));
+                    }
                 }
             }
         }
@@ -367,7 +369,11 @@ impl<'a> TxnGroup<'a> {
         #[cfg(not(target_arch = "wasm32"))]
         let mut backups = self.stages.iter().map(Backup::prepare).collect::<io::Result<Vec<_>>>()?;
         for (_index, stage) in self.stages.iter_mut().enumerate() {
-            if let Err(error) = stage.publish() {
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = backups[_index].verify_unchanged(stage).and_then(|()| stage.publish());
+            #[cfg(target_arch = "wasm32")]
+            let result = stage.publish();
+            if let Err(error) = result {
                 #[cfg(not(target_arch = "wasm32"))]
                 return Err(rollback_group(&mut self.stages, &mut backups, _index, error));
                 #[cfg(target_arch = "wasm32")]
@@ -636,9 +642,33 @@ impl Backup {
         if !metadata.is_file() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "group destination is not a regular file"));
         }
-        let backup = temporary_neighbor(&target.resolved).with_extension("old");
-        fs::hard_link(&target.resolved, &backup)?;
-        Ok(Self::Previous(TemporaryPath::new(backup, &metadata)))
+        for _ in 0..8 {
+            let backup = temporary_neighbor(&target.resolved).with_extension("old");
+            match fs::hard_link(&target.resolved, &backup) {
+                Ok(()) => return Ok(Self::Previous(TemporaryPath::new(backup, &metadata))),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "could not create an export backup"))
+    }
+
+    fn verify_unchanged(&self, stage: &Stage<'_>) -> io::Result<()> {
+        let Storage::File(stage) = &stage.storage else { return Ok(()) };
+        let path = &stage.destination.target().resolved;
+        match (self, fs::symlink_metadata(path)) {
+            (Self::InPlace, _) => Ok(()),
+            (Self::Missing, Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            (_, Err(error)) => Err(error),
+            // A case-insensitive volume can resolve two previously absent names to the
+            // same directory entry after the first has been published.
+            (Self::Missing, Ok(_)) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "a group destination appeared during commit")),
+            #[cfg(unix)]
+            (Self::Previous(backup), Ok(metadata)) if identity(&metadata) != backup.file_id => {
+                Err(io::Error::other("a group destination was replaced during commit"))
+            }
+            (Self::Previous(_), Ok(_)) => Ok(()),
+        }
     }
 
     fn restore(&mut self, stage: &mut Stage<'_>) -> io::Result<()> {

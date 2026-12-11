@@ -360,24 +360,27 @@ fn a_cancelled_or_unsuitable_group_publishes_nothing() -> io::Result<()> {
 fn a_later_group_member_failing_restores_the_earlier_destination() -> io::Result<()> {
     let dir = TempDir::new("group-partial")?;
     let video = dir.file("clip_v1.mxf")?;
-    let audio = dir.file("clip_a1.mxf")?;
+    let new_audio = dir.file("clip_a1.mxf")?;
+    let held_audio = dir.file("clip_a2.mxf")?;
     fs::write(&video, b"previous video")?;
-    fs::write(&audio, b"previous audio")?;
+    fs::write(&held_audio, b"previous audio")?;
     let cancelled = AtomicBool::new(false);
 
-    let mut group = TxnGroup::begin([OutputTxn::file(&video, None), OutputTxn::file(&audio, None)], &cancelled)?;
-    for (stage, bytes) in group.stages_mut().zip([b"new video", b"new audio"]) {
+    let mut group =
+        TxnGroup::begin([OutputTxn::file(&video, None), OutputTxn::file(&new_audio, None), OutputTxn::file(&held_audio, None)], &cancelled)?;
+    for (stage, bytes) in group.stages_mut().zip([b"new video", b"new audio", b"new audio"]) {
         stage.write_all(bytes)?;
     }
-    // Another program takes the second destination after pre-flight, so publication fails after the first member.
-    let held = fs::File::options().write(true).open(&audio)?;
+    // Another program takes the last destination after pre-flight, so publication fails after the first member.
+    let held = fs::File::options().write(true).open(&held_audio)?;
     held.lock()?;
-    let error = group.commit().expect_err("the second destination is locked");
+    let error = group.commit().expect_err("the last destination is locked");
     drop(held);
 
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert_eq!(fs::read(&video)?, b"previous video");
-    assert_eq!(fs::read(&audio)?, b"previous audio");
+    assert!(!new_audio.exists(), "the newly published output is removed");
+    assert_eq!(fs::read(&held_audio)?, b"previous audio");
     assert_eq!(fs::read_dir(dir.path())?.count(), 2, "no stage or backup is left behind");
     Ok(())
 }

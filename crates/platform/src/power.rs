@@ -306,6 +306,12 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn macos_sampling_tolerates_host_telemetry() {
+        let _ = super::sample();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn macos_battery_reads_iokits_estimate() {
         use super::native::on_battery;
         assert_eq!(on_battery(-2.0), Some(false));
