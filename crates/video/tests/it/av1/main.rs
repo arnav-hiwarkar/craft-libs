@@ -2,6 +2,7 @@
 //! through the crate's own decoder.
 
 mod static_skip;
+mod tiles;
 
 use std::process::Command;
 

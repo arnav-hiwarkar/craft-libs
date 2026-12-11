@@ -216,12 +216,11 @@ pub(crate) fn predict_inter(refp: &Plane, block: &InterBlock, pred: &mut [u16]) 
             let ry = (iy + r as i32).clamp(0, last_y) as usize;
             let row = refp.row(ry);
             let out = &mut pred[r * w..r * w + w];
-            let x0 = ix;
-            if x0 >= 0 && x0 + w as i32 - 1 <= last_x {
-                out.copy_from_slice(&row[x0 as usize..x0 as usize + w]);
+            if ix >= 0 && ix + w as i32 - 1 <= last_x {
+                out.copy_from_slice(&row[ix as usize..ix as usize + w]);
             } else {
                 for (c, o) in out.iter_mut().enumerate() {
-                    *o = row[(x0 + c as i32).clamp(0, last_x) as usize];
+                    *o = row[(ix + c as i32).clamp(0, last_x) as usize];
                 }
             }
         }
