@@ -309,6 +309,7 @@ fn a_group_publishes_every_member_on_commit() -> io::Result<()> {
     let cancelled = AtomicBool::new(false);
 
     let mut group = TxnGroup::begin([OutputTxn::file(&video, None), OutputTxn::file(&audio, None)], &cancelled)?;
+    assert_eq!(fs::read_dir(dir.path())?.count(), 4, "only two outputs and two stages remain after the hard-link probe");
     {
         let mut stages = group.stages_mut();
         assert_eq!(stages.len(), 2);
@@ -543,5 +544,63 @@ fn a_group_can_commit_stages_returned_by_owning_muxers() -> io::Result<()> {
     assert_eq!(fs::read(&path)?, b"picture");
     assert!(committed[0].memory_bytes.is_none());
     assert_eq!(committed[1].memory_bytes.as_deref(), Some(b"sound".as_slice()));
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn staged_file_and_reservation_preflight_budget_for_both_copies() -> io::Result<()> {
+    let dir = TempDir::new("stage-space")?;
+    let path = dir.file("movie.mp4")?;
+    let file = fs::File::create_new(&path)?;
+    let estimate = u64::MAX / 2;
+    let cancelled = AtomicBool::new(false);
+
+    for txn in [OutputTxn::file(&path, Some(estimate)), OutputTxn::reserved_with_estimate(file, &path, Some(estimate))] {
+        let error = txn.begin(&cancelled).err().expect("preflight should refuse an oversized export");
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert!(error.to_string().contains(&format!("needs {} bytes", estimate * 2)));
+        assert_eq!(fs::metadata(&path)?.len(), 0);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn staged_file_and_reservation_preflight_reject_read_only_output() -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new("stage-read-only")?;
+    let path = dir.file("movie.mp4")?;
+    let file = fs::File::create_new(&path)?;
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444))?;
+    let cancelled = AtomicBool::new(false);
+
+    for txn in [OutputTxn::file(&path, None), OutputTxn::reserved(file, &path)] {
+        let error = txn.begin(&cancelled).err().expect("preflight should refuse a read-only output");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::metadata(&path)?.len(), 0);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn staged_file_and_reservation_preflight_reject_locked_output() -> io::Result<()> {
+    let dir = TempDir::new("stage-lock")?;
+    let path = dir.file("movie.mp4")?;
+    let held = fs::File::create_new(&path)?;
+    let reserved = held.try_clone()?;
+    held.lock()?;
+    let cancelled = AtomicBool::new(false);
+
+    for txn in [OutputTxn::file(&path, None), OutputTxn::reserved(reserved, &path)] {
+        let error = txn.begin(&cancelled).err().expect("preflight should refuse a locked output");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::metadata(&path)?.len(), 0);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    }
     Ok(())
 }
