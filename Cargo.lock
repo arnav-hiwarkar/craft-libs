@@ -1763,6 +1763,7 @@ dependencies = [
  "craft-ecproj-format",
  "craft-elf",
  "craft-embroidery",
+ "craft-encode",
  "craft-eps",
  "craft-epub",
  "craft-esign",
